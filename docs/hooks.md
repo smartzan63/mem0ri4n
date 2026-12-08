@@ -188,7 +188,10 @@ codex plugin add mem0ri4n@mem0ri4n
 ```
 
 Then run the `mem0ri4n:connect` skill and review the plugin hooks with
-`/hooks` (Codex runs plugin hooks only after you trust them).
+`/hooks` (Codex runs plugin hooks only after you trust them). If the
+hooks stop running after you change the marketplace source or update the
+plugin (no index at session start, no recall), open `/hooks` and trust
+them again.
 
 ### OpenCode
 
@@ -217,5 +220,7 @@ write findings while it works, and how to read old results. One file,
 
 - Remove hand-wired mem0ri4n hooks and any mem0ri4n MCP server you added
   yourself first, or every hook runs twice and the tools show up twice.
-- `remember:` capture (`capture-prompt.sh`) is not part of the plugins.
+- The plugins have no `remember:` hook. The memory skill tells the agent
+  to store what the user asks it to remember. Do not wire
+  `capture-prompt.sh` next to the plugin, or the same text is stored twice.
 

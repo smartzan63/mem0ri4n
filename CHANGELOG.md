@@ -3,6 +3,33 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The first public release is 0.28.9.
 
+## [0.28.10] - 2026-12-08
+
+### Changed
+
+- The personal server's MCP instructions now say how to handle "remember
+  this": search first, then update the matching memory or store one clear
+  fact, and never store a secret. Harnesses that show server instructions
+  carry this in every session. The memory skill has the longer version.
+- The local embedder service can use the GPU: `EMBED_GPU_LAYERS=auto`,
+  now the `setup-local.sh` default, decides at each service start. Apple
+  silicon uses Metal (a 64-section batch on an M4 Pro took 0.97 s instead
+  of 4.7 s); Linux uses an NVIDIA GPU when it has enough free VRAM; else
+  the CPU. To switch an existing install, install 0.28.10 first (the new
+  `run-embedder.sh` must be in place), then run `setup-local.sh` again.
+- The index client's GPU check now asks for free VRAM
+  (`GPU_MIN_FREE_MB`, default 1024) instead of low utilization. The old
+  10 % utilization limit kept an ordinary desktop on the CPU, because the
+  compositor alone can go above it. `GPU_MAX_UTIL` and `GPU_MAX_USED_MB`
+  still work, but are off unless set. The log names each GPU program
+  without its arguments. The check lives in `run-embedder.sh gpu`, shared
+  by the index client and the embedder service.
+
+### Fixed
+
+- docs/hooks.md: Codex may need `/hooks` again after the marketplace
+  source changes or the plugin updates.
+
 ## [0.28.9] - 2026-12-07
 
 ### Added

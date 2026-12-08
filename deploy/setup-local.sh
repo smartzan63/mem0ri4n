@@ -494,11 +494,14 @@ if [ "$print" = no ]; then
 fi
 put "$env_file" 600 "$(server_env "$shown_key" "$shown_hash" "$kept")"
 
-# 6. The user services.
+# 6. The user services. The embedder decides CPU or GPU at each start
+# (run-embedder.sh: auto = Metal on Apple silicon, an NVIDIA GPU with free
+# VRAM, else CPU); EMBED_GPU_LAYERS=0 or 99 set here fixes it instead.
+EMBED_GPU_LAYERS=${EMBED_GPU_LAYERS:-auto}
 manual_start() {
     log "start by hand, each in its own terminal:"
     if [ -z "$embedder_url" ]; then
-        log "  EMBED_BINARY=$llama_bin sh $kit/run-embedder.sh start"
+        log "  EMBED_BINARY=$llama_bin EMBED_GPU_LAYERS=$EMBED_GPU_LAYERS sh $kit/run-embedder.sh start"
     fi
     log "  (set -a; . $env_file; exec $server_bin)"
 }

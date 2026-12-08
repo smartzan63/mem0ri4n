@@ -85,8 +85,9 @@ setup and the details of each part follow.
   sha256, about 146 MB), then `sh ~/.local/share/mem0ri4n/embedder/run-embedder.sh start`
   (keep it running), and give the server the lines that
   `sh ~/.local/share/mem0ri4n/embedder/run-embedder.sh env` prints. Keep `-c 8192 -np 4`:
-  the indexer's input budget depends on 2048 tokens per slot. CPU by
-  default; `EMBED_GPU_LAYERS=99` only for bulk indexing on a free GPU.
+  the indexer's input budget depends on 2048 tokens per slot.
+  `EMBED_GPU_LAYERS=auto` picks Metal on Apple silicon, an NVIDIA GPU with
+  free VRAM, else the CPU (the setup-local default); `0` is CPU only.
 - The release install script puts the kit there (under `$XDG_DATA_HOME`
   instead of `~/.local/share` when that is set). If the kit is missing,
   for example after a `cargo install`, point the user to

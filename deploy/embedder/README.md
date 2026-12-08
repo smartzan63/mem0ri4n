@@ -29,6 +29,9 @@ next trigger catches up.
 - `fetch-model.sh <url> <sha256> <dest>`: downloads the model and keeps it
   only when its sha256 matches. Use the same `.gguf` as the server.
 - `model.env`: the default model (pinned URL, sha256, label, prefixes).
+- `run-embedder.sh gpu`: one line saying whether the NVIDIA GPU is free
+  (free VRAM at or above `GPU_MIN_FREE_MB`), exit 0 when it is. Both
+  `EMBED_GPU_LAYERS=auto` and the index client use this check.
 - `run-embedder.sh fetch|env|start`: fetches the default model and runs the
   always-on embedder for a server with the same flags as this kit. See
   [Embedding model](../../docs/embedding.md#default-setup).
@@ -109,9 +112,11 @@ entries on member triggers. One run at a time per user: a lock under
   example `ghcr.io/ggml-org/llama.cpp:server-cuda`) and the run uses the
   GPU image with the whole model offloaded when the GPU is free, else the
   CPU image in `EMBED_IMAGE`. Free means that over `GPU_SAMPLES` (default
-  3) one-second `nvidia-smi` samples, utilization stays at or below
-  `GPU_MAX_UTIL` % (default 10) and used VRAM at or below
-  `GPU_MAX_USED_MB` (default 2048). Without `nvidia-smi` the CPU image
+  3) one-second `nvidia-smi` samples, free VRAM stays at or above
+  `GPU_MIN_FREE_MB` (default 1024). `GPU_MAX_UTIL` (peak utilization %)
+  and `GPU_MAX_USED_MB` (peak used VRAM) are optional extra caps, off
+  unless set; a desktop compositor alone can reach 15 % utilization, so a
+  low `GPU_MAX_UTIL` keeps a desktop on the CPU. Without `nvidia-smi` the CPU image
   runs; `EMBED_BINARY` turns the GPU mode off. `-c 8192 -np 4` (2048 tokens per slot,
   the limit the indexer's 3000-char input budget was measured against).
   No API key: it listens on loopback only and lives for one run.

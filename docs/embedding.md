@@ -47,14 +47,19 @@ llama-server -m <model> --embedding --pooling mean -c 8192 -np 4 \
   measured against 2048 tokens per slot. Change `-np` and long sections
   fail or get cut; keep both numbers together.
 - `-b 2048 -ub 2048`: a whole 2048-token slot fits in one batch.
-- `-ngl 0`: CPU only, so the always-on embedder takes no GPU memory. For a
-  bulk index run on a machine with a free GPU, set `EMBED_GPU_LAYERS=99`
-  (for example a Metal `llama-server` on Apple silicon).
+- `-ngl`: from `EMBED_GPU_LAYERS`. `setup-local.sh` writes `auto`, which
+  decides at each start of the service: Metal on Apple silicon (the GPU
+  shares main memory; measured on an M4 Pro, a 64-section batch took 0.97 s
+  instead of 4.7 s on the CPU); on Linux the GPU only when `nvidia-smi`
+  reports at least `GPU_MIN_FREE_MB` (default 1024) of free VRAM; else the
+  CPU. The decision holds until the service restarts. `0` (the default of
+  `run-embedder.sh` itself) is CPU only, `99` the whole model on the GPU.
 - `-t`: the number of CPUs unless `EMBED_THREADS` is set.
 - Loopback only and no API key: only this machine can reach it.
 
 Settings, all environment variables: `EMBED_PORT` (default 8080),
-`EMBED_THREADS`, `EMBED_GPU_LAYERS` (default 0), `EMBED_BINARY`,
+`EMBED_THREADS`, `EMBED_GPU_LAYERS` (default 0; `auto` as above),
+`GPU_MIN_FREE_MB`, `GPU_MAX_UTIL`, `GPU_MAX_USED_MB`, `EMBED_BINARY`,
 `EMBED_MODEL` (the file), `EMBED_MODEL_URL` and `EMBED_MODEL_SHA256` (what
 `fetch` downloads and checks; an empty sha256 skips the check for a model
 of your own), and `EMBEDDING_MODEL`, `EMBEDDING_DOC_PREFIX`,

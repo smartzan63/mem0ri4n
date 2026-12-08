@@ -237,6 +237,7 @@ class SetupLocalTest(unittest.TestCase):
         embedder = self.read(os.path.join(self.units, "mem0ri4n-embedder.service"))
         self.assertIn(f"Environment=EMBED_BINARY={llama}\n", embedder)
         self.assertIn(f"Environment=EMBED_MODEL={self.model}\n", embedder)
+        self.assertIn("Environment=EMBED_GPU_LAYERS=auto\n", embedder)
         self.assertIn(f"ExecStart=/bin/sh {HERE}/embedder/run-embedder.sh start\n", embedder)
         self.assertIn("Restart=on-failure\n", embedder)
         server = self.read(os.path.join(self.units, "mem0ri4n.service"))
@@ -277,6 +278,7 @@ class SetupLocalTest(unittest.TestCase):
         self.assertIn(f"<string>{wrapper}</string>", server)
         self.assertIn("<key>SuccessfulExit</key><false/>", server)
         embedder = self.read(os.path.join(agents, "io.github.mem0ri4n.embedder.plist"))
+        self.assertIn("<key>EMBED_GPU_LAYERS</key><string>auto</string>", embedder)
         self.assertIn(f"<key>EMBED_BINARY</key><string>{self.bindir}/llama-server</string>",
                       embedder)
         self.assertIn(f"<string>{HERE}/embedder/run-embedder.sh</string>", embedder)

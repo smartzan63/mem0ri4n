@@ -98,6 +98,63 @@ class RunnerTest(unittest.TestCase):
         ))
         self.assertIn("-ngl 99 -t 3 --host 127.0.0.1 --port 18080", args)
 
+    def auto(self, os_name, arch, smi=None, **env):
+        """Start with EMBED_GPU_LAYERS=auto on a faked OS and nvidia-smi;
+        returns (the -ngl value, stderr)."""
+        script(os.path.join(self.bindir, "uname"),
+               f'#!/bin/sh\ncase "$1" in -s) echo {os_name} ;; -m) echo {arch} ;; esac\n')
+        if smi is not None:
+            script(os.path.join(self.bindir, "nvidia-smi"),
+                   '#!/bin/sh\ncase "$*" in *compute-apps*)\n'
+                   '  echo "/usr/bin/llama-server, 530 MiB"; exit 0 ;;\nesac\n'
+                   + ('echo "NVML error"; exit 9\n' if smi == "fail" else f'echo "{smi}"\n'))
+        p = self.run_sh(RUNNER, "start", EMBED_GPU_LAYERS="auto", GPU_SAMPLES="1", **env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(self.args) as f:
+            args = f.read().splitlines()
+        return args[args.index("-ngl") + 1], p.stderr
+
+    def test_auto_uses_metal_on_apple_silicon(self):
+        ngl, err = self.auto("Darwin", "arm64")
+        self.assertEqual(ngl, "99")
+        self.assertIn("Apple silicon", err)
+
+    def test_auto_uses_an_nvidia_gpu_only_with_enough_free_vram(self):
+        self.assertEqual(self.auto("Linux", "x86_64", "17, 1734, 14569")[0], "99")
+        ngl, err = self.auto("Linux", "x86_64", "0, 15400, 900")
+        self.assertEqual(ngl, "0")
+        self.assertIn("free low 900 MB (min 1024)", err)
+        ngl, _ = self.auto("Linux", "x86_64", "0, 1000, 14000", GPU_MIN_FREE_MB="15000")
+        self.assertEqual(ngl, "0")
+
+    def test_auto_honours_the_optional_caps(self):
+        busy = "17, 1734, 14569"
+        self.assertEqual(self.auto("Linux", "x86_64", busy, GPU_MAX_UTIL="10")[0], "0")
+        self.assertEqual(self.auto("Linux", "x86_64", busy, GPU_MAX_USED_MB="2048")[0], "99")
+        full = "0, 3000, 13000"
+        self.assertEqual(self.auto("Linux", "x86_64", full, GPU_MAX_USED_MB="2048")[0], "0")
+
+    def test_auto_falls_back_to_the_cpu_when_nvidia_smi_fails_or_is_unreadable(self):
+        for smi in ("fail", "[N/A], 1000, 14000", "5, 1000", ""):
+            ngl, err = self.auto("Linux", "x86_64", smi)
+            self.assertEqual(ngl, "0", f"{smi!r}: {err}")
+            self.assertIn("-> cpu", err)
+
+    def test_gpu_layers_stay_fixed_unless_auto(self):
+        self.auto("Linux", "x86_64", "0, 1000, 14000")
+        self.assertIn("-ngl\n0\n", "\n".join(self.started_with()) + "\n")
+        self.assertIn("-ngl 99", " ".join(self.started_with(EMBED_GPU_LAYERS="99")))
+
+    def test_gpu_prints_the_verdict_and_exits_by_it(self):
+        self.auto("Linux", "x86_64", "4, 1734, 14166")
+        p = self.run_sh(RUNNER, "gpu", GPU_SAMPLES="1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(p.stdout.strip().endswith("-> gpu"), p.stdout)
+        self.assertIn("compute apps [llama-server=530 MiB]", p.stdout)
+        p = self.run_sh(RUNNER, "gpu", GPU_SAMPLES="1", GPU_MIN_FREE_MB="20000")
+        self.assertEqual(p.returncode, 1)
+        self.assertTrue(p.stdout.strip().endswith("-> cpu"), p.stdout)
+
     def test_missing_llama_server_says_where_to_get_it(self):
         p = self.run_sh(RUNNER, "start", EMBED_BINARY=os.path.join(self.tmp, "nope"))
         self.assertNotEqual(p.returncode, 0)

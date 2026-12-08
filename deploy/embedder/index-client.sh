@@ -277,43 +277,24 @@ if [ "$mode" = auto ]; then
     log "check: busy processes [${BUSY_PROCESSES:-}] none running"
 fi
 
-# GPU or CPU (only with EMBED_GPU_IMAGE and no EMBED_BINARY). The GPU counts
-# as free when, over GPU_SAMPLES one-second samples, utilization never goes
-# above GPU_MAX_UTIL % and used VRAM never goes above GPU_MAX_USED_MB. Used
-# VRAM catches a resident local LLM that sits idle at 0 %; utilization
-# catches a game or a render. Not free, or no nvidia-smi: the CPU image runs.
+# GPU or CPU (only with EMBED_GPU_IMAGE and no EMBED_BINARY): the check is
+# `run-embedder.sh gpu` next to this script, the same one the embedder
+# service uses for EMBED_GPU_LAYERS=auto (free VRAM >= GPU_MIN_FREE_MB,
+# optional caps GPU_MAX_UTIL and GPU_MAX_USED_MB). Not free, no nvidia-smi
+# or no run-embedder.sh: the CPU image runs.
 gpu_free() {
-    if ! command -v nvidia-smi >/dev/null 2>&1; then
-        log "check: gpu nvidia-smi not found -> cpu"
+    local check line rc
+    check="$(dirname "$0")/run-embedder.sh"
+    if [ ! -f "$check" ]; then
+        log "check: gpu $check not found -> cpu"
         return 1
     fi
-    local max_util=${GPU_MAX_UTIL:-10} max_used=${GPU_MAX_USED_MB:-2048} samples=${GPU_SAMPLES:-3}
-    local peak_util=0 peak_used=0 i line util used apps
-    for i in $(seq 1 "$samples"); do
-        if ! line=$(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits -i 0 2>&1); then
-            log "check: gpu nvidia-smi failed: $line -> cpu"
-            return 1
-        fi
-        util=${line%%,*} used=${line##*,}
-        util=${util// /} used=${used// /}
-        case "$util$used" in
-            '' | *[!0-9]*)
-                log "check: gpu unreadable nvidia-smi output '$line' -> cpu"
-                return 1
-                ;;
-        esac
-        [ "$util" -gt "$peak_util" ] && peak_util=$util
-        [ "$used" -gt "$peak_used" ] && peak_used=$used
-        [ "$i" -lt "$samples" ] && sleep 1
-    done
-    apps=$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader 2>/dev/null |
-        awk -F', *' '{ n = $1; sub(/.*\//, "", n); printf "%s%s=%s", s, n, $2; s = " " }')
-    local verdict=gpu
-    if [ "$peak_util" -gt "$max_util" ] || [ "$peak_used" -gt "$max_used" ]; then
-        verdict=cpu
-    fi
-    log "check: gpu util peak ${peak_util}% (max ${max_util}), VRAM used peak ${peak_used} MB (max ${max_used}) over ${samples} samples, compute apps [${apps}] -> ${verdict}"
-    [ "$verdict" = gpu ]
+    # The env file is sourced, not exported: pass the GPU settings along.
+    line=$(GPU_MIN_FREE_MB=${GPU_MIN_FREE_MB:-} GPU_MAX_UTIL=${GPU_MAX_UTIL:-} \
+        GPU_MAX_USED_MB=${GPU_MAX_USED_MB:-} GPU_SAMPLES=${GPU_SAMPLES:-} sh "$check" gpu 2>&1)
+    rc=$?
+    log "check: $line"
+    return "$rc"
 }
 
 device=cpu

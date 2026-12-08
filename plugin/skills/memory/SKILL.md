@@ -51,3 +51,16 @@ down is gone.
   is the source of truth and may have changed since it was indexed.
 - If you find that a stored memory is wrong, update it (`memory` update)
   instead of adding a second memory that contradicts it.
+
+## When the user says "remember"
+
+When the user asks you to remember something (for example a prompt that
+starts with `remember:`), store it in personal memory before you answer:
+
+1. Search for it first. If a memory already says the same thing, update
+   that memory instead of creating a new one.
+2. Write one clear fact that makes sense on its own. Turn "remember: the
+   option above" into the actual option, in full words.
+3. Never store a secret. If the text holds a key, token or password, tell
+   the user and store nothing.
+4. Tell the user in one line what you stored, or which memory you updated.
