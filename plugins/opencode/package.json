@@ -1,0 +1,10 @@
+{
+  "name": "mem0ri4n-opencode",
+  "version": "0.28.9",
+  "description": "mem0ri4n memory for OpenCode: MCP bridges and prompt recall.",
+  "type": "module",
+  "main": "mem0ri4n.js",
+  "exports": { ".": "./mem0ri4n.js" },
+  "keywords": ["opencode-plugin", "memory", "mcp"],
+  "license": "MIT"
+}

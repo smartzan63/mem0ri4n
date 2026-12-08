@@ -1,0 +1,1349 @@
+<meta charset="utf-8">
+<title>mem0ri4n console</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cg stroke='%232f9e8f' stroke-width='5' stroke-linecap='round'%3E%3Cline x1='18' y1='44' x2='32' y2='18'/%3E%3Cline x1='32' y1='18' x2='46' y2='44'/%3E%3Cline x1='18' y1='44' x2='46' y2='44'/%3E%3C/g%3E%3Ccircle cx='32' cy='18' r='10' fill='%232f9e8f'/%3E%3Ccircle cx='18' cy='44' r='10' fill='%232f9e8f'/%3E%3Ccircle cx='46' cy='44' r='10' fill='%237fd1c4'/%3E%3C/svg%3E">
+<script>
+// Apply the remembered theme before first paint. No attribute means auto:
+// the prefers-color-scheme media query decides.
+try{ const t = localStorage.getItem("mem0ri4n.console.theme");
+  if(t === "light" || t === "dark") document.documentElement.dataset.theme = t; }catch(e){}
+</script>
+<style>
+:root{
+  --bg:#f2f4f6; --bg2:#ffffff; --ink:#1c242e; --ink2:#5b6774; --line:#d8dee5;
+  --accent:#2f9e8f; --accent-ink:#ffffff;
+  --chip:#e8ecf0;
+  /* Drives the native form/scrollbar colors so they follow the page theme. */
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#12161d; --bg2:#1a2029; --ink:#d5dbe4; --ink2:#8a96a5; --line:#2a323d;
+    --accent:#4fc4b0; --accent-ink:#0d1117; --chip:#232b36;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="light"]{
+  --bg:#f2f4f6; --bg2:#ffffff; --ink:#1c242e; --ink2:#5b6774; --line:#d8dee5;
+  --accent:#2f9e8f; --accent-ink:#ffffff; --chip:#e8ecf0;
+  color-scheme:light;
+}
+:root[data-theme="dark"]{
+  --bg:#12161d; --bg2:#1a2029; --ink:#d5dbe4; --ink2:#8a96a5; --line:#2a323d;
+  --accent:#4fc4b0; --accent-ink:#0d1117; --chip:#232b36;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{background:var(--bg); color:var(--ink); font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; margin:0; padding:0 20px 80px;}
+.mono{font-family:ui-monospace,"JetBrains Mono","Cascadia Code",Menlo,Consolas,monospace;}
+.wrap{max-width:1180px; margin:0 auto;}
+header.top{display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; padding:26px 0 10px;}
+header.top h1{font-family:ui-monospace,Menlo,Consolas,monospace; font-size:22px; letter-spacing:.5px; margin:0;}
+header.top h1 .dot{color:var(--accent);}
+header.top .sub{color:var(--ink2); font-size:13px;}
+.who{margin-left:auto; display:flex; align-items:baseline; gap:14px;}
+.theme{background:none; border:0; padding:0; cursor:pointer; font-size:13px; color:var(--ink2);}
+.theme:hover{color:var(--ink);}
+.theme b{color:var(--ink); font-weight:normal;}
+.stats{display:grid; grid-template-columns:repeat(auto-fit, minmax(136px, 1fr)); gap:10px; margin:10px 0 26px;}
+.stats .eph{grid-column:1 / -1; margin:6px 0 -4px;}
+.stat{background:var(--bg2); border:1px solid var(--line); border-radius:6px; padding:10px 14px; min-width:0; overflow:hidden;}
+/* A tile value never runs into the next tile: it wraps between words
+   ("46 min ago") and shrinks with the tile on narrow screens. */
+.stat b{display:block; font-size:clamp(16px, 1.1rem + 0.6vw, 22px); line-height:1.25; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; font-family:ui-monospace,Menlo,monospace; font-weight:600;}
+.stat span{display:block; font-size:11.5px; text-transform:uppercase; letter-spacing:.08em; color:var(--ink2); overflow-wrap:anywhere;}
+/* settings / user menu, top right */
+.menu{margin-left:auto; position:relative;}
+.menu > summary{list-style:none; cursor:pointer; font:13px ui-monospace,Menlo,monospace; color:var(--ink2); border:1px solid var(--line); border-radius:6px; padding:4px 10px; background:var(--bg2);}
+.menu > summary::-webkit-details-marker{display:none;}
+.menu > summary:hover,.menu[open] > summary{color:var(--ink); border-color:var(--accent);}
+.menu > summary:focus-visible{outline:2px solid var(--accent); outline-offset:1px;}
+.menupanel{position:absolute; right:0; top:calc(100% + 6px); z-index:20; width:min(360px, calc(100vw - 40px)); background:var(--bg2); border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 24px rgba(0,0,0,.18); padding:12px; display:grid; gap:10px; font-size:13px;}
+.menupanel .row{display:flex; align-items:baseline; gap:10px; flex-wrap:wrap;}
+.menupanel .lbl{color:var(--ink2); font:11.5px ui-monospace,Menlo,monospace; text-transform:uppercase; letter-spacing:.06em;}
+.menupanel a{color:var(--accent);}
+.graphbar .srcf select{max-width:180px;}
+h2{font-family:ui-monospace,Menlo,Consolas,monospace; font-size:14px; text-transform:uppercase; letter-spacing:.12em; color:var(--ink2); margin:34px 0 12px; font-weight:600;}
+h2 .n{color:var(--accent);}
+/* graph */
+.graphbox{background:var(--bg2); border:1px solid var(--line); border-radius:8px; overflow:hidden;}
+.graphbar{display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:10px 14px; border-bottom:1px solid var(--line); font-size:12.5px;}
+.graphbar label{color:var(--ink2); font-family:ui-monospace,Menlo,monospace; font-size:11.5px; letter-spacing:.05em;}
+.graphbar select{background:var(--bg); border:1px solid var(--line); color:var(--ink); border-radius:6px; padding:2px 6px; font:12px ui-monospace,Menlo,monospace; margin-left:4px;}
+.graphbar select:focus-visible,.gq:focus-visible{outline:2px solid var(--accent); outline-offset:1px;}
+/* The search field reads like the scope filter field: same font, border, fill. */
+.gq{width:min(340px, 100%); padding:5px 8px; font:13px system-ui,sans-serif; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink);}
+.legend{display:flex; gap:6px; flex-wrap:wrap; margin-left:auto;}
+.lg{display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:99px; background:var(--chip); border:1px solid transparent; cursor:pointer; font-size:11.5px; font-family:ui-monospace,Menlo,monospace; user-select:none; color:var(--ink);}
+.lg .sw{width:8px; height:8px; border-radius:50%;}
+.lg.off{opacity:.35;}
+.lg:focus-visible{outline:2px solid var(--accent); outline-offset:1px;}
+/* The path back up, and what the last request cost. */
+.crumbs{display:flex; align-items:baseline; gap:6px; flex-wrap:wrap; padding:7px 14px; border-bottom:1px solid var(--line); font:12px ui-monospace,Menlo,monospace; color:var(--ink2);}
+.crumbs a{color:var(--accent); cursor:pointer; text-decoration:none;}
+.crumbs a:hover{text-decoration:underline;}
+.crumbs .here{color:var(--ink);}
+.crumbs .readout{margin-left:auto; font-size:11px; font-variant-numeric:tabular-nums;}
+.graphwrap{display:grid; grid-template-columns:1fr 320px;}
+@media (max-width:900px){.graphwrap{grid-template-columns:1fr;}}
+#graph{display:block; width:100%; height:560px; cursor:grab; touch-action:none;}
+.detail{position:relative; border-left:1px solid var(--line); padding:16px; font-size:13.5px; overflow-y:auto; overflow-x:hidden; overflow-wrap:anywhere; max-height:560px;}
+@media (max-width:900px){.detail{border-left:none; border-top:1px solid var(--line); max-height:none;}}
+.detail .hint{color:var(--ink2);}
+.detail .cat{font-family:ui-monospace,Menlo,monospace; font-size:11px; text-transform:uppercase; letter-spacing:.08em; padding:2px 8px; border-radius:4px; color:#fff;}
+.detail .meta{color:var(--ink2); font-size:12px; margin-top:10px; font-family:ui-monospace,Menlo,monospace;}
+.detail .nb{margin-top:14px;}
+.detail .nb .nbi{padding:7px 9px; border:1px solid var(--line); border-radius:6px; margin-bottom:6px; font-size:12.5px; cursor:pointer;}
+.detail .nb .nbi:hover,.detail .nb .nbi.hot{border-color:var(--accent);}
+.detail .nb .nbi .no{color:var(--ink2); font-family:ui-monospace,Menlo,monospace; font-size:11.5px;}
+.detail .nb .sim{float:right; color:var(--ink2); font-family:ui-monospace,Menlo,monospace; font-size:11px; margin-left:8px;}
+.detail .nb .sub2{display:block; color:var(--ink2); font-family:ui-monospace,Menlo,monospace; font-size:10.5px; margin-top:2px;}
+.detail .pager{margin-top:8px;}
+/* feed */
+.filters{display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;}
+.fbtn{background:var(--chip); border:1px solid var(--line); color:var(--ink); border-radius:99px; padding:4px 14px; font:12px ui-monospace,Menlo,monospace; cursor:pointer;}
+.fbtn.on{background:var(--accent); color:var(--accent-ink); border-color:var(--accent);}
+.fbtn:focus-visible{outline:2px solid var(--accent); outline-offset:1px;}
+/* The store scrolls inside its own frame so the page height stays fixed
+   whatever the page size is. */
+.feedframe{max-height:620px; overflow-y:auto; border:1px solid var(--line); border-radius:8px; padding:12px; background:var(--bg);}
+.feed{display:grid; gap:10px;}
+.pager{display:flex; align-items:center; gap:10px; margin-top:12px; font:12px ui-monospace,Menlo,monospace; color:var(--ink2);}
+.pager button{background:var(--chip); border:1px solid var(--line); color:var(--ink); border-radius:6px; padding:4px 12px; font:12px ui-monospace,Menlo,monospace; cursor:pointer;}
+.pager button[disabled]{opacity:.4; cursor:default;}
+.pager button:focus-visible{outline:2px solid var(--accent); outline-offset:1px;}
+.card{background:var(--bg2); border:1px solid var(--line); border-radius:8px; padding:12px 16px;}
+.card .hd{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;}
+.badge{font-family:ui-monospace,Menlo,monospace; font-size:10.5px; text-transform:uppercase; letter-spacing:.07em; padding:2px 8px; border-radius:4px; color:#fff;}
+.src{font-family:ui-monospace,Menlo,monospace; font-size:10.5px; color:var(--ink2); border:1px solid var(--line); border-radius:4px; padding:1px 7px;}
+.mark{font-family:ui-monospace,Menlo,monospace; font-size:10.5px; border-radius:4px; padding:1px 7px;}
+.mark.today{color:var(--accent); border:1px solid var(--accent);}
+.mark.scope{color:var(--ink2); border:1px solid var(--line);}
+.scopes{display:flex; gap:12px; flex-wrap:wrap; align-items:center; font-size:13px; color:var(--ink2); margin:4px 0 0;}
+/* scope picker: a button that opens a filterable checkbox list */
+.scopes{position:relative;}  /* the panel anchors to the whole row, so it never runs off a phone screen */
+.sp{position:static;}
+.sp-btn{background:var(--bg2); border:1px solid var(--line); color:var(--ink); border-radius:6px; padding:4px 12px; font:13px ui-monospace,Menlo,monospace; cursor:pointer; max-width:calc(100vw - 110px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+.sp-btn:focus-visible,.sp-apply:focus-visible{outline:2px solid var(--accent); outline-offset:1px;}
+.sp-panel{position:absolute; top:calc(100% + 4px); left:0; z-index:10; width:min(340px, 100%); background:var(--bg2); border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 24px rgba(0,0,0,.18); padding:8px;}
+.sp-q{width:100%; padding:6px 8px; font:13px system-ui,sans-serif; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink);}
+.sp-list{max-height:min(50vh, 320px); overflow-y:auto; margin:6px 0;}
+.sp-list label{display:flex; gap:8px; align-items:baseline; padding:5px 4px; border-radius:4px; color:var(--ink); cursor:pointer;}
+.sp-list label:hover{background:var(--chip);}
+.sp-list label[hidden]{display:none;}
+.sp-n{margin-left:auto; color:var(--ink2); font-size:11.5px; white-space:nowrap;}
+.sp-none{color:var(--ink2); margin:6px 4px;}
+.sp-foot{display:flex; justify-content:flex-end;}
+.sp-apply{background:var(--accent); color:var(--accent-ink); border:0; border-radius:6px; padding:4px 14px; font:12px ui-monospace,Menlo,monospace; cursor:pointer;}
+.sp-info{display:inline-flex; align-items:center; justify-content:center; width:18px; height:18px; border-radius:50%; border:1px solid var(--line); color:var(--ink2); font:italic 600 11px Georgia,serif; cursor:help;}
+.sp-info:hover,.sp-info:focus-visible{border-color:var(--accent); color:var(--ink); outline:none;}
+.card .dt{margin-left:auto; font-family:ui-monospace,Menlo,monospace; font-size:11px; color:var(--ink2); font-variant-numeric:tabular-nums;}
+.card .body{font-size:14px; max-width:72ch;}
+.card.sec{cursor:pointer;}
+.card.sec:hover{border-color:var(--accent);}
+.card .ref{font-family:ui-monospace,Menlo,monospace; font-size:11.5px; color:var(--accent); word-break:break-all;}
+.card .tags{margin-top:7px; display:flex; gap:5px; flex-wrap:wrap;}
+.card .tag,.detail .tag{font-family:ui-monospace,Menlo,monospace; font-size:11px; color:var(--ink2); background:var(--chip); border-radius:99px; padding:1px 9px; border:1px solid transparent;}
+.detail .tags{display:flex; gap:5px; flex-wrap:wrap;}
+.tag.go{cursor:pointer;}
+.tag.go:hover,.tag.go.hot{border-color:var(--accent); color:var(--ink);}
+.note{color:var(--ink2); font-size:13px; max-width:72ch;}
+/* Tiles that open a graph level are buttons that look like the other tiles. */
+button.stat{font:inherit; color:inherit; text-align:left; cursor:pointer;}
+button.stat:hover{border-color:var(--accent);}
+button.stat:focus-visible{outline:2px solid var(--accent); outline-offset:1px;}
+/* personal / team switch and the team server form */
+.eps{display:inline-flex; gap:4px; align-items:center; font:11.5px ui-monospace,Menlo,monospace; color:var(--ink2);}
+.eps button{background:var(--chip); border:1px solid var(--line); color:var(--ink); border-radius:99px; padding:2px 10px; font:inherit; cursor:pointer;}
+.eps button.on{background:var(--accent); color:var(--accent-ink); border-color:var(--accent);}
+.eps button[disabled]{opacity:.45; cursor:default;}
+.eps a{color:var(--accent); cursor:pointer; margin-left:4px;}
+.teamform{display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:12.5px; color:var(--ink2);}
+.feedcols{display:grid; gap:14px;}
+.feedcols.two{grid-template-columns:1fr 1fr;}
+@media (max-width:900px){.feedcols.two{grid-template-columns:1fr;}}
+.teamform input{padding:4px 8px; font:12.5px system-ui,sans-serif; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); width:min(300px, 100%);}
+.teamform button{background:var(--chip); border:1px solid var(--line); color:var(--ink); border-radius:6px; padding:3px 12px; font:12px ui-monospace,Menlo,monospace; cursor:pointer;}
+/* a section of an indexed file in the side panel */
+.detail .nb .sec .ref{font-family:ui-monospace,Menlo,monospace; font-size:11px; color:var(--accent); word-break:break-all;}
+.detail .nb .sec .hp{display:block; font-weight:600; margin:2px 0;}
+.detail .nb .sec .snip{display:block; white-space:pre-wrap; color:var(--ink2); font-size:12px;}
+.detail .eph{font-family:ui-monospace,Menlo,monospace; font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--accent); margin:14px 0 4px;}
+</style>
+<div class="wrap">
+<header class="top">
+  <h1>mem0ri4n<span class="dot">.</span>console</h1>
+  <details class="menu" id="menu">
+    <summary id="menubtn" aria-label="settings and account">settings &#9662;</summary>
+    <div class="menupanel">
+      <div class="row"><span class="lbl">key</span><span class="mono" id="writescope">signed in</span></div>
+      <div class="row"><span class="lbl">theme</span><button class="theme mono" id="theme" type="button" title="theme: auto follows the system"></button></div>
+      <div><div class="lbl" style="margin-bottom:6px">team server</div>
+      <form class="teamform" id="teamform">
+        <input type="url" id="teamurl" placeholder="https://team-server:8080" autocomplete="off" aria-label="team server address">
+        <input type="password" id="teamkey" placeholder="team API key" autocomplete="off" aria-label="team API key">
+        <button type="submit">save</button>
+        <button type="button" id="teamclear">forget</button>
+        <span>kept in this browser only; the team server must list this page's origin</span>
+      </form></div>
+      <div class="row"><a id="signout" href="console/logout">sign out</a></div>
+    </div>
+  </details>
+</header>
+<div class="scopes" id="scopes" hidden></div>
+
+<div class="stats" id="stats"></div>
+
+<h2>graph <span class="n" id="gcount"></span></h2>
+<div class="graphbox">
+  <div class="graphbar">
+    <label>topics shown <select id="topn"><option>25</option><option selected>40</option><option>80</option><option>150</option></select></label>
+    <input type="search" class="gq" id="q" placeholder="search memories and sections, Enter" autocomplete="off" aria-label="search memories and file sections">
+    <label class="srcf">show <select id="src" aria-label="which items the graph counts"><option value="all">memories + all repos</option><option value="memories">memories only</option></select></label>
+    <span class="eps" id="eps" role="group" aria-label="which server"></span>
+    <div class="legend" id="legend"></div>
+  </div>
+  <nav class="crumbs" id="crumbs" aria-label="graph level"></nav>
+  <div class="graphwrap">
+    <canvas id="graph" height="560"></canvas>
+    <div class="detail" id="detail"></div>
+  </div>
+</div>
+
+<h2>store <span class="n" id="fcount"></span></h2>
+<div class="filters" id="filters"></div>
+<div class="feedcols" id="feedcols"></div>
+</div>
+
+<script>
+// The page carries only the scope picker, the stats and the date.
+// Every graph level and every feed page is one request to console/api/*,
+// so nothing here grows with the store.
+const DATA = __DATA__;
+const CATCOLORS = {
+  facts:"#4c8dff", projects:"#9a6bff", decisions:"#f07f3c", learning:"#38b26e",
+  insights:"#e05fa0", workflows:"#2fb3c7", reminders:"#d9a824", context:"#8a97a8",
+  goals:"#d94f4f", preferences:"#7dc74f", patterns:"#b08b5e",
+  conversations:"#5fa8d3",
+  files:"#8f9a2e", sections:"#6f7d1e"
+};
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+// Render in the viewer's local timezone (created_at is UTC with a Z suffix).
+const fmtDate = iso => {
+  const d = new Date(iso);
+  if (isNaN(d)) return String(iso||"").slice(0,16).replace("T"," ");
+  const p = n => String(n).padStart(2,"0");
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const fmtDay = iso => fmtDate(iso).slice(0,10);
+const srcName = m => m.source ? String(m.source).replace("mem0ri4n-capture-","") : "manual";
+const cut = (t, n) => { t = String(t||""); return t.length>n ? t.slice(0,n-1)+"…" : t; };
+const catColor = c => CATCOLORS[c] || "#888";
+// "1 memory", "2 memories"; a count line drops its zero parts.
+const plural = (n, one, many) => `${n} ${n===1 ? one : many}`;
+const memSec = (m, s) => [m ? plural(m, "memory", "memories") : "", s ? plural(s, "section", "sections") : ""].filter(Boolean).join(" &middot; ") || "0 sections";
+// A tag circle mixes its memories' colour with the section colour by the
+// share of file sections among the items it counts, each type counted
+// against its own total in the view (TOT, from the last overview). Raw
+// counts made every tag section-coloured when sections outnumber memories
+// a thousand to one.
+const mixColor = (a, b, t) => {
+  const p = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
+  const x = p(a), y = p(b);
+  return "#" + x.map((v,i) => Math.round(v + (y[i]-v)*t).toString(16).padStart(2,"0")).join("");
+};
+let TOT = {mem: 1, sec: 1};
+const tagColor = t => {
+  const m = (t.mem||0)/Math.max(1, TOT.mem), s = (t.sec||0)/Math.max(1, TOT.sec);
+  const share = m + s ? s/(m + s) : 0;
+  return mixColor(catColor(t.mem ? t.cat : "sections"), catColor("sections"), share);
+};
+
+// Scope selector. The server intersects any selection with the key's read
+// grants, so this UI can only choose among scopes the key may already read.
+const SC = DATA.scopes || null;
+if(SC){
+  $("#writescope").textContent = SC.write ? "writes " + SC.write : "read only";
+} else {
+  $("#writescope").closest(".row").hidden = $("#signout").closest(".row").hidden = true;
+}
+document.addEventListener("pointerdown", ev => { if(!$("#menu").contains(ev.target)) $("#menu").open = false; });
+document.addEventListener("keydown", ev => { if(ev.key === "Escape" && $("#menu").open){ $("#menu").open = false; $("#menubtn").focus(); } });
+const MULTI = !!(SC && SC.selected.length > 1);
+(function(){
+  if(!SC) return;
+  const KEY = "mem0ri4n.console.scopes";
+  const sorted = a => a.slice().sort().join(",");
+  const go = sel => { location.href = "console?scopes=" + encodeURIComponent(sel.join(",")); };
+  // Restore the remembered selection once, only when the URL chose nothing.
+  if(!new URLSearchParams(location.search).has("scopes")){
+    let saved = null;
+    try{ saved = JSON.parse(localStorage.getItem(KEY) || "null"); }catch(_){ saved = null; }
+    if(Array.isArray(saved)){
+      const ok = saved.filter(s => SC.readable.includes(s));
+      if(ok.length && sorted(ok) !== sorted(SC.selected)){ go(ok); return; }
+    }
+  }
+  const box = $("#scopes");
+  if(SC.readable.length < 2) return;
+  // A dropdown, not a row of checkboxes: a key may read many scopes. The
+  // button names the selection; the panel filters the list as you type.
+  // Ticking boxes only edits the draft; the page loads the new selection
+  // once, when the panel closes (the button, a click outside, Escape or
+  // "show"), and only when the selection changed.
+  const COUNTS = SC.counts || {};
+  const countNote = s => {
+    const c = COUNTS[s];
+    if(!c) return "";
+    const parts = c.memories || !c.files ? [plural(c.memories, "memory", "memories")] : [];
+    if(c.files) parts.push(plural(c.files, "file section", "file sections"));
+    return `<span class="sp-n">${parts.join(", ")}</span>`;
+  };
+  const name = sel => sel.length <= 2 ? sel.join(", ") : `${sel.length} scopes`;
+  box.hidden = false;
+  const note = SC.defaulted && SC.selected.length > 1
+    ? `No scope chosen, so all ${SC.selected.length} scopes this key can read are shown. Pick fewer with the scopes button.` : "";
+  box.innerHTML = `<span>scopes:</span><div class="sp">
+    <button type="button" class="sp-btn" aria-haspopup="true" aria-expanded="false"></button>
+    <div class="sp-panel" hidden>
+      <input type="search" class="sp-q" placeholder="filter scopes" autocomplete="off" aria-label="filter scopes">
+      <div class="sp-list">${SC.readable.map(s =>
+        `<label data-s="${esc(s.toLowerCase())}"><input type="checkbox" value="${esc(s)}" ${SC.selected.includes(s)?"checked":""}> <span>${esc(s)}${s===SC.write?" (write)":""}</span>${countNote(s)}</label>`
+      ).join("")}<p class="sp-none" hidden>no scope matches</p></div>
+      <div class="sp-foot"><button type="button" class="sp-apply">show</button></div>
+    </div></div>${note ? `<span class="sp-info" role="img" tabindex="0" title="${esc(note)}" aria-label="${esc(note)}">i</span>` : ""}`;
+  const btn = box.querySelector(".sp-btn"), panel = box.querySelector(".sp-panel");
+  const q = box.querySelector(".sp-q"), list = box.querySelector(".sp-list");
+  const draft = () => [...list.querySelectorAll("input:checked")].map(i => i.value);
+  const label = () => { btn.textContent = name(draft().length ? draft() : [SC.write || SC.readable[0]]) + " ▾"; };
+  label();
+  const open = () => {
+    panel.hidden = false; btn.setAttribute("aria-expanded", "true");
+    q.value = ""; filter(); q.focus();
+  };
+  const close = () => {
+    if(panel.hidden) return;
+    panel.hidden = true; btn.setAttribute("aria-expanded", "false");
+    let sel = draft();
+    if(!sel.length) sel = [SC.write || SC.readable[0]];
+    if(sorted(sel) === sorted(SC.selected)) return;
+    try{ localStorage.setItem(KEY, JSON.stringify(sel)); }catch(_){}
+    go(sel);
+  };
+  const filter = () => {
+    const t = q.value.trim().toLowerCase();
+    let shown = 0;
+    list.querySelectorAll("label").forEach(l => {
+      const hit = !t || l.dataset.s.includes(t);
+      l.hidden = !hit; if(hit) shown++;
+    });
+    list.querySelector(".sp-none").hidden = shown > 0;
+  };
+  btn.addEventListener("click", () => panel.hidden ? open() : close());
+  q.addEventListener("input", filter);
+  list.addEventListener("change", label);
+  box.querySelector(".sp-apply").addEventListener("click", close);
+  document.addEventListener("pointerdown", ev => { if(!box.contains(ev.target)) close(); });
+  document.addEventListener("keydown", ev => { if(ev.key === "Escape" && !panel.hidden){ close(); btn.focus(); } });
+})();
+
+/* ---- stats ---- */
+const ST = DATA.stats || {};
+// Age of an ISO time against this browser's clock: "just now", "5 min ago",
+// "2 h ago", "17 d ago".
+const ago = iso => {
+  const s = (Date.now() - Date.parse(iso)) / 1000;
+  if(!(s >= 60)) return "just now";
+  if(s < 3600) return Math.floor(s/60) + " min ago";
+  if(s < 86400) return Math.floor(s/3600) + " h ago";
+  return Math.floor(s/86400) + " d ago";
+};
+const tiles = st => [
+  [st.memories ?? 0, "memories total"],
+  [st.links ?? 0, "links"],
+  [st.tags ?? 0, "distinct tags"],
+  [st.categories ?? 0, "categories in use"],
+  [st.repos ?? 0, "repos indexed"],
+  [st.files ?? 0, "file sections"],
+  [st.indexed ? ago(st.indexed) : "never", "last indexed", st.indexed ? fmtDate(st.indexed) : ""],
+  [st.newest ? ago(st.newest) : "none", "last memory", st.newest ? fmtDate(st.newest) : ""]
+].map(([v,l,t])=>`<div class="stat"${t ? ` title="${esc(t)}"` : ""}><b>${esc(v)}</b><span>${l}</span></div>`).join("");
+// The tiles follow the view: this page's server, the team server (its
+// console/api/stats), or both, one row each.
+async function renderStats(){
+  const rows = await Promise.all(modeEps().map(async ep => {
+    if(ep === "p") return {ep, st: ST};
+    try{ return {ep, st: (await api("stats", {}, "t")).stats || {}}; }
+    catch(e){ return {ep, err: e.message}; }
+  }));
+  $("#stats").innerHTML = rows.map(({ep, st, err}) => (MODE==="b" ? `<div class="eph">${EPNAME[ep]}</div>` : "")
+    + (err ? `<p class="note">${esc(EPNAME[ep])}: ${esc(err)}</p>` : tiles(st))).join("");
+}
+
+/* ---- requests ---- */
+// Every level is one GET to console/api/<what> for the selected scopes. The
+// crumbs line reports each one the way the network tab would: path, bytes
+// and round trip, plus the server's own share from its Server-Timing header.
+const SCOPEQ = SC ? "scopes=" + encodeURIComponent(SC.selected.join(",")) : "";
+// Two endpoints: "p" is the server that served this page (its cookie signs
+// the requests); "t" is an optional team server, a separate mem0ri4n with its
+// own database, called straight from the browser with its own key in the
+// x-api-key header. The team key stays in this browser's localStorage. The
+// team server answers only when its MEM0RI4N_CONSOLE_ORIGINS lists this
+// page's origin. Scores from two servers are never ranked together.
+const TEAM_KEY = "mem0ri4n.console.team", MODE_KEY = "mem0ri4n.console.view";
+let TEAM = null;
+try{ TEAM = JSON.parse(localStorage.getItem(TEAM_KEY) || "null"); }catch(_){ TEAM = null; }
+if(!(TEAM && TEAM.url && TEAM.key)) TEAM = null;
+let MODE = "p";
+try{ MODE = localStorage.getItem(MODE_KEY) || "p"; }catch(_){}
+if(!TEAM || !["p","t","b"].includes(MODE)) MODE = "p";
+const EPNAME = {p:"personal", t:"team"};
+const modeEps = () => MODE==="b" ? ["p","t"] : [MODE];
+async function api(what, params, ep){
+  const qs = new URLSearchParams(params || {}).toString();
+  let url, init = {cache: "no-store"};
+  if(ep === "t"){
+    if(!TEAM) throw new Error("team server not configured");
+    url = TEAM.url.replace(/\/+$/, "") + `/console/api/${what}?` + qs;
+    init = {cache: "no-store", mode: "cors", credentials: "omit", headers: {"x-api-key": TEAM.key}};
+  } else {
+    url = `console/api/${what}?` + [qs, SCOPEQ].filter(Boolean).join("&");
+  }
+  const t0 = performance.now();
+  const r = await fetch(url, init);
+  const buf = await r.arrayBuffer();
+  const ms = Math.round(performance.now() - t0);
+  const st = /dur=([\d.]+)/.exec(r.headers.get("server-timing") || "");
+  readout = `${ep==="t" ? "team " : ""}/console/api/${what}: ${(buf.byteLength/1024).toFixed(1)} KB in ${ms} ms` + (st ? ` (server ${Math.round(+st[1])} ms)` : "");
+  $("#readout") && ($("#readout").textContent = readout);
+  let data;
+  try{ data = JSON.parse(new TextDecoder().decode(buf)); }catch(_){ data = {error: `HTTP ${r.status}`}; }
+  if(!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+let readout = "";
+
+/* ---- graph ---- */
+// Four levels over the same canvas, each one request:
+//   top    - the most used tags as bubbles, a line where two share memories;
+//   tag    - one tag's newest memories and the links between them, with the
+//            tags it meets most on an outer ring;
+//   mem    - one memory in the middle and the memories linked to it;
+//   search - the hits of a hybrid search, bigger when ranked higher.
+// Click goes one level down, double-click on the background (or zooming out
+// past the framed view) goes one level up, the crumbs jump anywhere above.
+const canvas = $("#graph"), ctx = canvas.getContext("2d");
+let W,H,DPR;
+function resize(){
+  DPR = window.devicePixelRatio||1;
+  W = canvas.clientWidth; H = 560;
+  canvas.width = W*DPR; canvas.height = H*DPR;
+}
+resize(); addEventListener("resize", ()=>{resize(); if(autoFit) fit(); draw();});
+
+let L = {kind:"top"};           // the level on screen
+let G = {nodes:[], links:[], adj:new Map()};
+let hiddenCats = new Set();
+let busy = false, topAfter = false;
+const visible = n => !hiddenCats.has(n.cat);
+const bubbly = () => L.kind==="top";
+// Node keys carry the endpoint, so the same tag or id on two servers stays
+// two nodes.
+const K = (ep, k) => ep + "|" + k;
+// Every node is a circle; a file section differs from a memory by colour. A
+// team node has a dotted outline when both servers are on screen.
+function shape(n, r){
+  ctx.beginPath();
+  ctx.arc(n.x, n.y, r, 0, 7);
+}
+
+// Size encodes the memory count, but a bubble also has to be able to hold its
+// own name, so tiny bubbles get a floor derived from the label (capped, or a
+// long name would make a small bubble huge).
+function bubbleR(b){ return b.kind==="rel" ? b.r : Math.max(b.r, Math.min(30, b.label.length*2.6)); }
+const R = n => n.kind==="mem" ? n.r : bubbleR(n);
+
+function setGraph(nodes, links){
+  const by = new Map(nodes.map(n=>[n.key, n]));
+  const adj = new Map(nodes.map(n=>[n.key, new Set()]));
+  const ls = [];
+  for(const l of links){
+    const a = by.get(l.a), c = by.get(l.c);
+    if(!a || !c || a===c) continue;
+    ls.push({a, c, s:l.s, w:l.w});
+    adj.get(a.key).add(c.key); adj.get(c.key).add(a.key);
+  }
+  for(const n of nodes){ n.vx=0; n.vy=0; n.deg = adj.get(n.key).size; }
+  G = {nodes, links:ls, adj};
+  hovered = null; listHot = null;
+  $("#detail").scrollTop = 0;     // a new level's panel starts at its top
+  view = {x:0, y:0, k:1}; autoFit = true;
+  legend(); reheat(); draw();
+}
+const linked = (a,b) => a && b && G.adj.get(a.key)?.has(b.key);
+// Phyllotaxis start: radius grows as sqrt(index) so nodes begin evenly spread
+// over a disc instead of on an ever-widening spiral.
+const disc = (i, step) => ({x:Math.cos(i*2.399)*step*Math.sqrt(i), y:Math.sin(i*2.399)*step*Math.sqrt(i)});
+// Memory node size: degree among the nodes drawn. The floor of 9 leaves room
+// for a two-digit list number inside the node.
+const degR = (deg) => 9 + Math.min(6, deg*0.6);
+
+let view = {x:0, y:0, k:1};
+let autoFit = true;             // see fit(): frames the whole level
+let dragNode=null, panning=false, px=0, py=0;
+let alpha = 1;                  // layout temperature, decayed in tick()
+
+function tick(){
+  // Cooling: the springs push against the repulsion and the separation pass,
+  // so at constant force a layout never settles. Alpha decays the forces to
+  // nothing over a few seconds, the way a force layout is meant to end.
+  alpha *= 0.985;
+  const vs = G.nodes.filter(n=>!n.fixed && visible(n));
+  if(bubbly()){
+    for(const l of G.links){
+      const n1=l.a, n2=l.c;
+      if(!visible(n1)||!visible(n2)) continue;
+      let dx=n2.x-n1.x, dy=n2.y-n1.y, d=Math.hypot(dx,dy)||1;
+      const want = bubbleR(n1)+bubbleR(n2)+40+60*(1-l.w);
+      const f = alpha * Math.max(-2, Math.min(2, (d-want)*0.004*(0.4+l.w*2)));
+      dx/=d; dy/=d;
+      n1.vx+=dx*f; n1.vy+=dy*f; n2.vx-=dx*f; n2.vy-=dy*f;
+    }
+    for(const b of vs){
+      b.vx += -b.x*0.006*alpha; b.vy += -b.y*0.006*alpha;
+      if(b===dragNode){ b.vx=0; b.vy=0; continue; }
+      b.vx*=0.82; b.vy*=0.82; b.x+=b.vx; b.y+=b.vy;
+    }
+    deSpin(vs, dragNode);
+    separate(vs, BUBBLE_PAD);
+    return;
+  }
+  // Memory levels: repulsion, springs on the stored links, gravity to the middle.
+  // Search gets room between hits so the best ones can carry their labels.
+  const rep = L.kind==="mem" ? 5200 : L.kind==="search" ? 5000 : 900;
+  const mem = vs.filter(n=>n.kind==="mem");
+  const all = G.nodes.filter(n=>n.kind==="mem" && visible(n));
+  for(let a=0;a<all.length;a++) for(let b=a+1;b<all.length;b++){
+    const n1=all[a], n2=all[b];
+    let dx=n2.x-n1.x, dy=n2.y-n1.y, d2=dx*dx+dy*dy;
+    if(d2<1) d2=1;
+    const f = alpha*rep/d2, d=Math.sqrt(d2);
+    dx/=d; dy/=d;
+    if(!n1.fixed){ n1.vx-=dx*f; n1.vy-=dy*f; }
+    if(!n2.fixed){ n2.vx+=dx*f; n2.vy+=dy*f; }
+  }
+  for(const l of G.links){
+    const n1=l.a, n2=l.c;
+    if(n1.kind!=="mem"||n2.kind!=="mem"||!visible(n1)||!visible(n2)) continue;
+    let dx=n2.x-n1.x, dy=n2.y-n1.y, d=Math.sqrt(dx*dx+dy*dy)||1;
+    const want = (L.kind==="mem" ? 110 : 60) + (0.92-l.s)*260;
+    // Each edge's pull is shared out by the busier endpoint's degree, so a
+    // hub's total pull stays bounded however many links it has.
+    const share = 1/Math.max(1, Math.min(n1.deg, n2.deg));
+    const f = alpha*share*Math.max(-3, Math.min(3, (d-want)*0.012));
+    dx/=d; dy/=d;
+    if(!n1.fixed){ n1.vx+=dx*f; n1.vy+=dy*f; }
+    if(!n2.fixed){ n2.vx-=dx*f; n2.vy-=dy*f; }
+  }
+  const grav = L.kind==="search" ? 0.006 : 0.004;
+  for(const n of mem){
+    n.vx += -n.x*grav*alpha; n.vy += -n.y*grav*alpha;
+    if(n===dragNode){ n.vx=0; n.vy=0; continue; }
+    n.vx*=0.85; n.vy*=0.85;
+    n.x+=n.vx; n.y+=n.vy;
+  }
+  if(L.kind!=="mem") deSpin(mem, dragNode);
+  separate(all, 3);
+}
+
+// The springs and the separation pass leave the pack with a net linear and
+// angular momentum, and nothing else removes it: the whole set drifts and
+// rotates while it settles, which carries no layout information. Subtract both
+// every tick, so nodes still move against each other but the group stays put.
+function deSpin(vs, held){
+  if(vs.length<2) return;
+  let cx=0, cy=0, mvx=0, mvy=0;
+  for(const b of vs){ cx+=b.x; cy+=b.y; mvx+=b.vx; mvy+=b.vy; }
+  cx/=vs.length; cy/=vs.length; mvx/=vs.length; mvy/=vs.length;
+  let l=0, i=0;
+  for(const b of vs){
+    const rx=b.x-cx, ry=b.y-cy;
+    l += rx*(b.vy-mvy) - ry*(b.vx-mvx);   // z of r x v
+    i += rx*rx + ry*ry;
+  }
+  const w = i>1e-6 ? l/i : 0;             // rigid-body angular velocity
+  for(const b of vs){
+    if(b===held) continue;
+    const rx=b.x-cx, ry=b.y-cy;
+    b.vx -= mvx - w*ry;
+    b.vy -= mvy + w*rx;
+  }
+}
+
+// Nodes must not be penetrable. A spring pushing them apart only reduces
+// overlap on average, so overlap is resolved positionally instead: a few
+// relaxation passes move each overlapping pair apart to touching plus pad.
+const BUBBLE_PAD = 16;
+function separate(vs, pad){
+  const passes = vs.length > 10 ? 14 : 4;
+  for(let pass=0; pass<passes; pass++){
+    for(let a=0;a<vs.length;a++) for(let c=a+1;c<vs.length;c++){
+      const n1=vs[a], n2=vs[c];
+      const want = R(n1)+R(n2)+pad;
+      let dx=n2.x-n1.x, dy=n2.y-n1.y, d=Math.hypot(dx,dy);
+      if(d>=want) continue;
+      if(d<0.01){ dx=(a%2?1:-1)*0.5; dy=0.5; d=0.71; }   // exactly coincident
+      const push=(want-d)/2;
+      dx/=d; dy/=d;
+      const m1 = n1.fixed||n1===dragNode, m2 = n2.fixed||n2===dragNode;
+      if(!m1){ n1.x-=dx*push*(m2?2:1); n1.y-=dy*push*(m2?2:1); }
+      if(!m2){ n2.x+=dx*push*(m1?2:1); n2.y+=dy*push*(m1?2:1); }
+    }
+  }
+}
+
+let hovered=null;
+function isDark(){
+  return matchMedia("(prefers-color-scheme: dark)").matches ?
+    (document.documentElement.dataset.theme!=="light") : (document.documentElement.dataset.theme==="dark");
+}
+function draw(){
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.clearRect(0,0,W,H);
+  ctx.translate(W/2+view.x, H/2+view.y);
+  ctx.scale(view.k, view.k);
+  const dark = isDark();
+  const ink = dark?"#d5dbe4":"#1c242e", ink2 = dark?"#8a96a5":"#5b6774";
+  ctx.lineWidth = 1/view.k;
+
+  for(const l of G.links){
+    const n1=l.a, n2=l.c;
+    if(!visible(n1)||!visible(n2)) continue;
+    const hot = hovered && (n1===hovered||n2===hovered);
+    if(L.kind==="top"){
+      ctx.strokeStyle = hot ? (dark?"rgba(79,196,176,.75)":"rgba(47,158,143,.7)")
+        : dark?`rgba(140,155,170,${Math.min(.55,.12+l.w*.5)})`:`rgba(90,105,120,${Math.min(.5,.1+l.w*.45)})`;
+      ctx.lineWidth = (1+l.w*2)/view.k;
+    } else {
+      ctx.strokeStyle = hot ? (dark?"rgba(79,196,176,.75)":"rgba(47,158,143,.7)")
+        : (dark?`rgba(140,155,170,${Math.max(.08,(l.s-0.6)*0.5)})`:`rgba(90,105,120,${Math.max(.08,(l.s-0.6)*0.45)})`);
+      ctx.lineWidth = 1/view.k;
+    }
+    ctx.beginPath(); ctx.moveTo(n1.x,n1.y); ctx.lineTo(n2.x,n2.y); ctx.stroke();
+  }
+  ctx.lineWidth = 1/view.k;
+
+  // Tag bubbles: the top level, and the related ring of a tag level, which is
+  // dashed because clicking it leaves this tag for that one.
+  for(const b of G.nodes){
+    if(b.kind==="mem" || !visible(b)) continue;
+    const color = b.color || catColor(b.cat);
+    const r = bubbleR(b);
+    shape(b, r);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = b===hovered ? .5 : .3;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color; ctx.lineWidth=(b===hovered?2.2:1.4)/view.k;
+    if(b.kind==="rel") ctx.setLineDash([4/view.k, 3/view.k]);
+    else if(b.ep==="t" && MODE==="b") ctx.setLineDash([1.5/view.k, 2.5/view.k]);
+    shape(b, r); ctx.stroke();
+    ctx.setLineDash([]);
+    // Text goes INSIDE the circle: label sized (and wrapped) to fit its
+    // width, count under it. Dividing by view.k keeps both at the same pixel
+    // size whatever the zoom. A bubble too small to hold readable text keeps
+    // just the count and shows its label on hover.
+    ctx.textAlign="center";
+    const fit = b.kind==="rel" ? null : fitLabel(b, r);
+    const inside = dark?"#eef3f8":"#12161d";
+    if(fit){
+      const lh = fit.size*1.15;
+      const top = -((fit.lines.length*lh)+fit.size*1.25)/2 + fit.size*0.85;
+      ctx.font = `${fit.size/view.k}px ui-monospace,Menlo,monospace`;
+      ctx.fillStyle = inside;
+      fit.lines.forEach((ln,i)=>ctx.fillText(ln, b.x, b.y + (top + i*lh)/view.k));
+      ctx.font = `${Math.max(9,fit.size*0.9)/view.k}px ui-monospace,Menlo,monospace`;
+      ctx.globalAlpha=.75;
+      ctx.fillText(String(b.n), b.x, b.y + (top + fit.lines.length*lh + fit.size*0.25)/view.k);
+      ctx.globalAlpha=1;
+    } else {
+      ctx.font = `${11/view.k}px ui-monospace,Menlo,monospace`;
+      ctx.fillStyle = inside;
+      ctx.fillText(String(b.n), b.x, b.y + 4/view.k);
+    }
+    ctx.textAlign="left";
+  }
+
+  // Memories: a filled circle coloured by category with its number in the
+  // side-panel list inside it. Memories never carry text on the canvas; the
+  // title is in the panel and in the hover pill.
+  const mems = G.nodes.filter(n=>n.kind==="mem" && visible(n));
+  const focus = hovered && hovered.kind==="mem" ? hovered : (listHot && listHot.kind==="mem" ? listHot : null);
+  for(const n of mems){
+    shape(n, n.r);
+    ctx.fillStyle = catColor(n.cat);
+    ctx.globalAlpha = (focus && n!==focus && !linked(focus,n) && !n.center) ? 0.25 : 1;
+    ctx.fill();
+    if(n===hovered || n.center){
+      ctx.strokeStyle=catColor(n.cat); ctx.lineWidth=2/view.k;
+      ctx.beginPath(); ctx.arc(n.x,n.y,n.r+4/view.k,0,7); ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+    // The number, where the node is big enough on screen to read it; a
+    // smaller node shows it in the hover pill instead.
+    const px = n.r*view.k;
+    if(n.num && px >= 6.5){
+      const digits = String(n.num).length;
+      const size = Math.min(12, px*(digits>1 ? 1.05 : 1.2));
+      ctx.font = `600 ${size/view.k}px ui-monospace,Menlo,monospace`;
+      ctx.fillStyle = "#fff"; ctx.textAlign="center"; ctx.textBaseline="middle";
+      ctx.fillText(String(n.num), n.x, n.y + 0.5/view.k);
+      ctx.textAlign="left"; ctx.textBaseline="alphabetic";
+    }
+  }
+  if(listHot && visible(listHot)){
+    ctx.strokeStyle = cssVar("--accent"); ctx.lineWidth = 2.5/view.k;
+    ctx.beginPath(); ctx.arc(listHot.x, listHot.y, R(listHot)+5/view.k, 0, 7); ctx.stroke();
+  }
+  drawLabels(dark, ink, ink2);
+}
+const cssVar = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+// Text outside the nodes, drawn in screen pixels after everything else so the
+// font never scales. Only the related-tag ring of a tag level has names out
+// here: each is measured and skipped when it would touch another name, any
+// node or the frame edge (zooming in makes room, so more appear). The hover
+// pill comes last, opaque, on top of everything.
+const LABEL_FONT = "11px ui-monospace,Menlo,monospace";
+function drawLabels(dark, ink, ink2){
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.font = LABEL_FONT;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  const sx = x => W/2 + view.x + x*view.k, sy = y => H/2 + view.y + y*view.k;
+  const shown = G.nodes.filter(visible);
+  const circles = shown.map(n=>({n, x:sx(n.x), y:sy(n.y), r:R(n)*view.k + (n.kind==="mem" ? 2 : 0)}));
+  const placed = [];
+  const PAD = 3;
+  const overlapsBox = b => placed.some(o => b.x < o.x+o.w+PAD && o.x < b.x+b.w+PAD && b.y < o.y+o.h+PAD && o.y < b.y+b.h+PAD);
+  const overlapsNode = (b, own) => circles.some(c => {
+    if(c.n===own) return false;
+    const cx = Math.max(b.x, Math.min(c.x, b.x+b.w)), cy = Math.max(b.y, Math.min(c.y, b.y+b.h));
+    return (cx-c.x)**2 + (cy-c.y)**2 < (c.r+1)**2;
+  });
+  const inFrame = b => b.x >= 2 && b.y >= 2 && b.x+b.w <= W-2 && b.y+b.h <= H-2;
+  const box = (x, y, w) => ({x, y:y-10, w, h:14});   // y is the baseline
+  for(const n of shown){
+    if(n.kind!=="rel" || n===hovered) continue;
+    const t = "#"+n.label, w = ctx.measureText(t).width;
+    const x = sx(n.x) - w/2, y = sy(n.y) + R(n)*view.k + 13;
+    const b = box(x, y, w);
+    if(!inFrame(b) || overlapsBox(b) || overlapsNode(b, n)) continue;
+    ctx.fillStyle = ink2; ctx.fillText(t, x, y);
+    placed.push(b);
+  }
+  // Hover: one opaque pill in the panel colour, last, so nothing shows
+  // through it. A memory reads "N. title" (the opened memory: its title).
+  if(hovered && visible(hovered)){
+    const n = hovered;
+    const t = (n.ep==="t" && MODE==="b" ? "team \u00b7 " : "")
+      + (n.kind==="mem" ? (n.num ? `${n.num}. ` : "") + cut(n.label, 70)
+      : (n.kind==="rel" ? "#" : "") + n.label + ` \u00b7 ${n.n}` + (n.unit ? " " + n.unit : ""));
+    const w = ctx.measureText(t).width;
+    const cx = sx(n.x), cy = sy(n.y), r = R(n)*view.k;
+    let x, y;
+    if(n.kind==="mem"){ x = cx + r + 10; y = cy + 4; if(x + w + 8 > W) x = cx - r - 10 - w; }
+    else { x = cx - w/2; y = cy + r + 18; if(y + 8 > H) y = cy - r - 10; }
+    x = Math.max(10, Math.min(x, W - 10 - w));
+    ctx.beginPath();
+    ctx.roundRect(x-8, y-14, w+16, 20, 6);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = cssVar("--bg2") || (dark ? "#1a2029" : "#ffffff"); ctx.fill();
+    ctx.strokeStyle = cssVar("--line") || (dark ? "#2a323d" : "#d8dee5"); ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = ink; ctx.fillText(t, x, y);
+  }
+}
+// Largest readable font (and line split) for a label inside a circle of world
+// radius r. Monospace is ~0.6em per character, and the usable chord across a
+// circle is well under its diameter, hence the 0.78. Returns null when even
+// the smallest size would not fit.
+function fitLabel(b, r){
+  const avail = 2*r*view.k*0.78;
+  const size1 = avail/(0.6*b.label.length);
+  if(size1 >= 8) return {lines:[b.label], size: Math.min(13, size1)};
+  const parts = b.label.split(/([-\/ ])/);
+  if(parts.length > 1){
+    let best=null, bd=1e9;
+    for(let i=1;i<parts.length;i+=2){
+      const left = parts.slice(0,i).join(""), right = parts.slice(i+1).join("");
+      const d = Math.abs(left.length-right.length);
+      if(left && right && d<bd){ bd=d; best=[left,right]; }
+    }
+    if(best){
+      const size2 = avail/(0.6*Math.max(best[0].length,best[1].length));
+      if(size2 >= 7.5) return {lines:best, size: Math.min(12, size2)};
+    }
+  }
+  // Still too wide: show as much of the name as fits rather than nothing.
+  const chars = Math.floor(avail/(0.6*8));
+  if(chars >= 4) return {lines:[b.label.slice(0,chars-1)+"…"], size: 8};
+  return null;
+}
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* theme: auto / light / dark, one button that cycles. The head script has
+   already applied the stored choice; this keeps the label and the canvas in
+   step with it. */
+const THEMES = ["auto", "light", "dark"], THEME_KEY = "mem0ri4n.console.theme";
+function showTheme(){
+  const t = document.documentElement.dataset.theme || "auto";
+  $("#theme").innerHTML = THEMES.map(x => x===t ? `<b>${x}</b>` : x).join(" / ");
+}
+$("#theme").addEventListener("click", () => {
+  const cur = document.documentElement.dataset.theme || "auto";
+  const next = THEMES[(THEMES.indexOf(cur)+1) % THEMES.length];
+  if(next === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = next;
+  try{ next === "auto" ? localStorage.removeItem(THEME_KEY) : localStorage.setItem(THEME_KEY, next); }catch(e){}
+  showTheme(); draw();
+});
+// In auto, a system switch repaints the canvas too (CSS follows by itself).
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => draw());
+showTheme();
+let frames=0, rafId=null;
+function loop(){
+  tick(); frames++;
+  if(autoFit) fit();
+  draw();
+  // Stop on the cold layout, not only on the frame budget: a settled layout
+  // should hold still until something reheats it.
+  const cold = alpha < 0.02;
+  rafId = (frames<900 && !cold) ? requestAnimationFrame(loop) : null;
+}
+// A new layout starts hot; a drag only needs the neighbours to yield, so it
+// warms the layout a little instead of relaunching the whole thing.
+function reheat(to){
+  frames=0; alpha = Math.max(alpha, to===undefined ? 1 : to);
+  if(reduced){ for(let i=0;i<400;i++) tick(); if(autoFit) fit(); draw(); return; }
+  if(rafId===null) rafId=requestAnimationFrame(loop);
+}
+
+/* view framing */
+// Zooming in past ZOOM_IN on the top level opens the tag nearest the middle;
+// zooming out past 0.8 of the framed view goes back up a level. The gap means
+// one wheel notch cannot flip the level back and forth.
+const ZOOM_IN = 2.2, ZOOM_OUT = 0.72;
+// Zoom at which the current level was last framed. A big level fits only well
+// below ZOOM_OUT, so leaving is measured from the fitted view.
+let fitK = 1;
+function exitK(){ return Math.min(ZOOM_OUT, fitK*0.8); }
+// The layout's spread depends on how many nodes the level has, so a fixed
+// starting zoom either clips the outer nodes or wastes half the frame. autoFit
+// keeps the whole level framed while it still moves, and switches off the
+// moment the user takes over the view (wheel, pan or drag).
+function fit(){
+  const ns = G.nodes.filter(visible);
+  if(!ns.length) return;
+  let minx=1e9,maxx=-1e9,miny=1e9,maxy=-1e9;
+  // Labelled levels reserve room on the right for the text.
+  const lab = L.kind==="mem" ? 200 : L.kind==="search" ? 140 : 0;
+  for(const n of ns){
+    const r=R(n);
+    minx=Math.min(minx,n.x-r); maxx=Math.max(maxx,n.x+r+(n.kind==="mem"?lab:0));
+    miny=Math.min(miny,n.y-r); maxy=Math.max(maxy,n.y+r);
+  }
+  const margin = 40;
+  const k = Math.min(W/(maxx-minx+margin), H/(maxy-miny+margin));
+  view.k = Math.min(bubbly() ? ZOOM_IN*0.9 : 2, Math.max(0.1, k));
+  fitK = view.k;
+  view.x = -((minx+maxx)/2)*view.k;
+  view.y = -((miny+maxy)/2)*view.k;
+}
+function centerNode(){
+  const wx = -view.x/view.k, wy = -view.y/view.k;
+  let best=null, bd=1e9;
+  for(const b of G.nodes){
+    if(b.kind==="mem" || !visible(b)) continue;
+    const d=Math.hypot(b.x-wx,b.y-wy);
+    if(d<bd){bd=d;best=b;}
+  }
+  return best;
+}
+// dir: +1 zooming in, -1 zooming out. A zoom-in gesture never leaves a level
+// and a zoom-out gesture never opens one.
+function applyZoomState(dir){
+  if(busy) return;
+  if(dir>0){ if(bubbly() && view.k>=ZOOM_IN){ const b=centerNode(); if(b) openNode(b); } return; }
+  if(L.kind!=="top" && view.k<=exitK()) up();
+}
+
+/* interaction */
+function toWorld(mx,my){ return {x:(mx - W/2 - view.x)/view.k, y:(my - H/2 - view.y)/view.k}; }
+function pick(mx,my){
+  const w = toWorld(mx,my);
+  let best=null, bd=1e9;
+  for(const n of G.nodes){
+    if(!visible(n)) continue;
+    const d=Math.hypot(n.x-w.x,n.y-w.y);
+    const reach = n.kind==="mem" ? Math.max(10/view.k, n.r+3/view.k) : bubbleR(n);
+    if(d<=reach && d<bd){best=n;bd=d;}
+  }
+  return best;
+}
+canvas.addEventListener("pointerdown",ev=>{
+  canvas.setPointerCapture(ev.pointerId);
+  const o = pick(ev.offsetX,ev.offsetY);
+  if(o && !o.fixed) dragNode=o;
+  else if(!o) panning=true;
+  px=ev.offsetX; py=ev.offsetY;
+});
+canvas.addEventListener("pointermove",ev=>{
+  if(dragNode && Math.hypot(ev.offsetX-px,ev.offsetY-py) >= 4){
+    const w = toWorld(ev.offsetX,ev.offsetY);
+    dragNode.x=w.x; dragNode.y=w.y;
+    autoFit=false;
+    if(reduced) draw(); else reheat(0.25);
+  } else if(panning){
+    autoFit=false;
+    view.x+=ev.offsetX-px; view.y+=ev.offsetY-py; px=ev.offsetX; py=ev.offsetY; draw();
+  } else if(!dragNode){
+    const h=pick(ev.offsetX,ev.offsetY);
+    if(h!==hovered){hovered=h; canvas.style.cursor=h?"pointer":"grab"; panelHot(h); draw();}
+  }
+});
+canvas.addEventListener("pointerup",ev=>{
+  const moved = Math.hypot(ev.offsetX-px,ev.offsetY-py) >= 4;
+  dragNode=null; panning=false;
+  if(moved) return;
+  const o = pick(ev.offsetX,ev.offsetY);
+  if(!o || busy) return;
+  openNode(o);
+});
+canvas.addEventListener("dblclick",ev=>{ if(!pick(ev.offsetX,ev.offsetY)) up(); });
+canvas.addEventListener("wheel",ev=>{
+  ev.preventDefault();
+  autoFit=false;
+  view.k = Math.min(8, Math.max(Math.min(0.1, fitK*0.7), view.k * (ev.deltaY<0?1.12:0.89)));
+  applyZoomState(ev.deltaY<0 ? 1 : -1);
+  draw();
+},{passive:false});
+
+/* levels */
+const topN = () => +$("#topn").value;
+// What the graph counts: all items, memories only, or one repo's sections
+// beside the memories. A filter like the scope picker, not a graph level.
+let SRC = "all";
+const srcSeen = new Set();
+function srcOptions(repos){
+  const sel = $("#src");
+  for(const r of repos){
+    if(srcSeen.has(r)) continue;
+    srcSeen.add(r);
+    sel.insertAdjacentHTML("beforeend", `<option value="repo:${esc(r)}">memories + ${esc(r)}</option>`);
+  }
+  sel.value = SRC;
+}
+$("#src").addEventListener("change", ev => {
+  SRC = ev.target.value;
+  if(L.kind==="tag") openTag(L.tag, L.ep); else openTop();
+});
+// The origin a memory level was opened from, so the crumbs and "up" lead back
+// to that tag or that search rather than always to the top.
+const origin = () => L.kind==="mem" ? L.from : (L.kind==="top" ? null : {kind:L.kind, tag:L.tag, q:L.q, ep:L.ep});
+
+// Both servers' answers to the same level, fetched side by side; a server
+// that fails leaves a note instead of blanking the other one.
+async function each(what, params){
+  const eps = modeEps();
+  const got = await Promise.allSettled(eps.map(ep => api(what, params, ep)));
+  const ok = got.map((g,i)=>({ep:eps[i], d:g.status==="fulfilled" ? g.value : null, err:g.status==="rejected" ? g.reason.message : null}));
+  if(ok.every(x=>x.err)) throw new Error(ok.map(x=>`${EPNAME[x.ep]}: ${x.err}`).join("; "));
+  return ok;
+}
+const epHead = (ep) => MODE==="b" ? `<div class="eph">${EPNAME[ep]}</div>` : "";
+const epErr = (x) => x.err ? `<p class="hint">${esc(EPNAME[x.ep])}: ${esc(x.err)}</p>` : "";
+const secNode = (ep, s, extra) => ({key:K(ep, s.id || ("sec:"+s.ref)), kind:"mem", ep, sec:s, label:s.title || s.heading_path || s.ref,
+  cat:"sections", ...extra});
+// Panel row for a section: its ref, heading and (when known) where its tags
+// came from. Clicking it opens its file.
+const secItem = (ep, s, no, right) => `<div class="nbi sec" data-ep="${ep}" data-sec="${esc(s.ref)}" data-scope="${esc(s.scope)}" data-repo="${esc(s.repo)}" data-path="${esc(s.path)}">${right?`<span class="sim">${right}</span>`:""}${no?`<span class="no">${no}.</span> `:""}<span class="mark scope">section</span> <span class="ref">${esc(s.ref)}</span><span class="hp">${esc(s.heading_path || s.title)}</span>${s.tags_source && s.tags_source!=="author" && s.tags && s.tags.length?`<span class="sub2">tags derived (${esc(s.tags_source)}): ${esc(s.tags.join(", "))}</span>`:""}</div>`;
+
+function openNode(o){
+  if(o.kind==="mem"){
+    if(o.sec){ if(L.kind!=="file" || L.path!==o.sec.path) openFile(o.ep, o.sec.scope, o.sec.repo, o.sec.path, o.sec.ref); }
+    else if(!o.center) openMem(o.id, o.ep);
+  }
+  else openTag(o.tag, o.ep);
+}
+
+function openFile(ep, scope, repo, path, focus){ return level(async ()=>{
+  const d = await api("file", {scope, repo, path}, ep);
+  L = {kind:"file", ep, scope, repo, path, from: L.kind==="file" ? L.from : origin()};
+  const nodes = d.sections.map((s,i)=>({key:K(ep, "sec:"+s.ref+"#"+i), kind:"mem", ep, sec:{...s, scope, repo, path}, id:null,
+    label:s.heading_path || s.ref, cat:"sections", num:i+1, r:9, ...disc(i, 11)}));
+  // Consecutive sections are linked, so the file reads as a chain in line order.
+  const links = nodes.slice(1).map((n,i)=>({a:nodes[i].key, c:n.key, s:0.85}));
+  setGraph(nodes, links);
+  $("#gcount").textContent = `${repo}:${path} · ${d.total} sections${d.shown<d.total?`, first ${d.shown} drawn`:""}`;
+  crumbs();
+  $("#detail").innerHTML = `
+    <span class="cat" style="background:${catColor("files")}">${esc(path.split("/").pop())}</span>
+    <div class="meta">${esc(repo)}:${esc(path)} &middot; ${d.total} sections, in line order</div>
+    ${d.meta && d.meta.description ? `<p style="margin:10px 0 0">${esc(d.meta.description)}</p>` : ""}
+    ${d.meta && d.meta.tags && d.meta.tags.length ? `<div class="tags" style="margin-top:8px">${d.meta.tags.map(t=>`<span class="tag go" data-ep="${ep}" data-tag="${esc(t)}">${esc(t)}</span>`).join("")}</div>` : ""}
+    <div class="nb">${d.sections.map((s,i)=>`<div class="nbi sec" data-sec="${esc(s.ref)}"><span class="no">${i+1}.</span> <span class="ref">${esc(s.ref)}</span>${s.kind!=="section"?` <span class="mark scope">${esc(s.kind)}</span>`:""}<span class="hp">${esc(s.heading_path)}</span><span class="snip">${esc(s.snippet)}</span></div>`).join("")}</div>`;
+  wire();
+  if(focus){ const n = G.nodes.find(x=>x.sec && x.sec.ref===focus); if(n){ listHot = n; panelHot(n); draw(); } }
+});}
+
+async function level(fn){
+  if(busy) return;
+  busy = true; canvas.style.cursor = "progress";
+  try{ await fn(); }
+  catch(e){ $("#detail").innerHTML = `<p class="hint">That level could not be loaded: ${esc(e.message)}</p>`; }
+  finally{
+    busy = false; canvas.style.cursor = "grab";
+    if(topAfter){ topAfter = false; openTop(); }
+  }
+}
+
+function openTop(){ return level(async ()=>{
+  const got = await each("overview", {n: topN(), src: SRC});
+  L = {kind:"top"};
+  let nodes = [], links = [];
+  const counts = [];
+  for(const {ep, d} of got){
+    if(!d) continue;
+    srcOptions(d.repos || []);
+    TOT = {mem: d.total || 0, sec: d.sections || 0};
+    const max = Math.max(1, ...d.tags.map(t=>t.count));
+    nodes = nodes.concat(d.tags.map((t,i)=>({key:K(ep, "t:"+t.tag), kind:"tag", ep, tag:t.tag, label:t.tag, n:t.count,
+      cat: t.mem ? t.cat : "sections", color: tagColor(t), mem:t.mem, sec:t.sec,
+      r: 12 + 34*Math.sqrt(t.count/max), ...disc(nodes.length+i, 40)})));
+    const maxe = Math.max(1, ...d.edges.map(e=>e.n));
+    links = links.concat(d.edges.map(e=>({a:K(ep, "t:"+e.a), c:K(ep, "t:"+e.b), w:e.n/maxe, s:e.n})));
+    counts.push(`${MODE==="b"?EPNAME[ep]+": ":""}${d.tags.length} of ${d.tags_total} tags / ${d.total} memories, ${d.sections ?? 0} sections`);
+  }
+  setGraph(nodes, links);
+  $("#gcount").textContent = counts.join(" · ") + ` / ${G.links.length} links`;
+  crumbs();
+  $("#detail").innerHTML = ""
+    + got.map(({ep, d, err})=>epHead(ep) + epErr({ep, err}) + (d ? `<div class="nb">
+    <div class="meta" style="margin:0 0 6px">most used tags</div>
+    ${d.tags.slice(0, 12).map(t=>`<div class="nbi" data-ep="${ep}" data-tag="${esc(t.tag)}"><span class="sim">${memSec(t.mem, t.sec)}</span>${esc(t.tag)}</div>`).join("")}</div>` : "")).join("");
+  wire();
+});}
+
+function openTag(tag, ep){ ep = ep || "p"; return level(async ()=>{
+  const d = await api("tag", {t: tag, n: 80, src: SRC}, ep);
+  L = {kind:"tag", tag:d.tag, ep};
+  const deg = new Map();
+  d.links.forEach(l=>{ deg.set(l.a,(deg.get(l.a)||0)+1); deg.set(l.b,(deg.get(l.b)||0)+1); });
+  // Memories and sections share one numbering, the order of the side list.
+  const nodes = d.items.map((m,i)=>m.type==="section"
+    ? secNode(ep, m, {num:i+1, r: degR(deg.get(m.id)||0), ...disc(i, 11)})
+    : {key:K(ep, m.id), kind:"mem", ep, id:m.id, label:m.title, cat:m.category, m, num:i+1,
+       r: degR(deg.get(m.id)||0), ...disc(i, 11)});
+  // The tags this one meets most sit fixed on an outer ring, clear of the
+  // memories however far those spread.
+  const ring = 90 + Math.sqrt(nodes.length)*26;
+  const rel = d.related.map((t,i)=>{
+    const a = -Math.PI/2 + i/Math.max(1,d.related.length)*2*Math.PI;
+    return {key:K(ep, "r:"+t.tag), kind:"rel", ep, tag:t.tag, label:t.tag, n:t.n, cat:t.cat, r:16, fixed:true,
+      x:Math.cos(a)*ring, y:Math.sin(a)*ring};
+  });
+  setGraph(nodes.concat(rel), d.links.map(l=>({a:K(ep, l.a), c:K(ep, l.b), s:l.s})));
+  const linkedN = new Set(d.links.flatMap(l=>[l.a,l.b])).size;
+  $("#gcount").textContent = `#${d.tag} · ${d.mem} memories, ${d.sec} sections${d.shown<d.count?`, ${d.shown} drawn`:""} · ${G.links.length} links`;
+  crumbs();
+  $("#detail").innerHTML = `
+    <span class="cat" style="background:${tagColor(d)}">#${esc(d.tag)}</span>
+    <div class="meta">${d.mem} memories &middot; ${d.sec} file sections${d.mem?` &middot; mostly ${esc(d.cat)}`:""}${d.shown<d.count?` &middot; graph draws ${d.shown}`:""} &middot; ${linkedN} of them linked to another one drawn</div>
+    ${d.related.length?`<div class="meta" style="margin:14px 0 6px">related tags (shared items)</div>
+    <div class="tags">${d.related.map(t=>`<span class="tag go" data-tag="${esc(t.tag)}">${esc(t.tag)} ${t.n}</span>`).join("")}</div>`:""}
+    <div class="nb"><div class="meta" style="margin:14px 0 6px">memories newest first, then sections</div><div id="tlist"></div></div>`;
+  tagList(d);
+});}
+// The side list pages on its own (graph=0), without touching the graph.
+function tagList(d){
+  const box = $("#tlist");
+  if(!box) return;
+  const p = d.list;
+  // Numbered in the tag's newest-first order, the same numbers the graph
+  // draws inside its nodes; page 2 starts where page 1 ended.
+  const per = p.per_page || 25;
+  box.innerHTML = p.items.map((m,j)=>m.type==="section"
+      ? secItem(L.ep || "p", m, p.page*per+j+1)
+      : `<div class="nbi" data-id="${esc(m.id)}"><span class="sim">${fmtDay(m.created_at)}</span><span class="no">${p.page*per+j+1}.</span> <span class="mark scope">memory</span> ${esc(cut(m.title, 90))}</div>`).join("")
+    + (p.pages>1 ? `<div class="pager"><button data-p="${p.page-1}"${p.page===0?" disabled":""}>&larr; prev</button><span>page ${p.page+1} of ${p.pages}</span><button data-p="${p.page+1}"${p.page>=p.pages-1?" disabled":""}>next &rarr;</button></div>` : "");
+  box.querySelectorAll(".pager button").forEach(b=>b.addEventListener("click", async ()=>{
+    try{ tagList(await api("tag", {t: d.tag, page: b.dataset.p, graph: 0, src: SRC}, L.ep)); }
+    catch(e){ box.insertAdjacentHTML("beforeend", `<p class="hint">${esc(e.message)}</p>`); }
+  }));
+  wire();
+}
+
+function openMem(id, ep){ ep = ep || "p"; return level(async ()=>{
+  const d = await api("memory", {id}, ep);
+  L = {kind:"mem", ep, id:d.id, title:d.title, from: origin()};
+  const center = {key:K(ep, d.id), kind:"mem", ep, id:d.id, label:d.title, cat:d.category, r:13, center:true, fixed:true, x:0, y:0};
+  const nb = d.links.map((m,i)=>{ const a = i/Math.max(1,d.links.length)*2*Math.PI; return {key:K(ep, m.id), kind:"mem", ep, id:m.id,
+    label:m.title, cat:m.category, r:10, num:i+1, sim:m.similarity, x:Math.cos(a)*170, y:Math.sin(a)*170}; });
+  // Sections the link pass joined to this memory, on a wider ring.
+  const secs = (d.sections || []).map((s,i)=>{ const a = (i+0.5)/Math.max(1,d.sections.length)*2*Math.PI;
+    return secNode(ep, s, {r:9, num:nb.length+i+1, sim:s.similarity, x:Math.cos(a)*240, y:Math.sin(a)*240}); });
+  setGraph([center].concat(nb, secs), d.edges.map(l=>({a:K(ep, l.a), c:K(ep, l.b), s:l.s})));
+  $("#gcount").textContent = `1 memory + ${nb.length} linked memories, ${secs.length} linked sections · ${G.links.length} links`;
+  crumbs();
+  $("#detail").innerHTML = `
+    <span class="cat" style="background:${catColor(d.category)}">${esc(d.category)}</span>
+    ${MULTI?`<span class="mark scope" style="margin-left:6px">${esc(d.scope)}</span>`:""}
+    <p style="margin:12px 0 0; white-space:pre-wrap">${esc(d.content)}</p>
+    <div class="meta">${esc(srcName(d))} &middot; ${fmtDate(d.created_at)} &middot; ${esc(d.id.slice(0,8))}</div>
+    ${d.tags.length?`<div class="tags" style="margin-top:8px">${d.tags.map(t=>`<span class="tag go" data-tag="${esc(t)}">${esc(t)}</span>`).join("")}</div>`:""}
+    <div class="nb"><div class="meta" style="margin:14px 0 6px">${d.links.length?"linked (cosine)":"no linked memories"}</div>
+    ${d.links.map((m,i)=>`<div class="nbi" data-id="${esc(m.id)}"><span class="sim">${(+m.similarity).toFixed(2)}</span><span class="no">${i+1}.</span> ${esc(cut(m.title, 90))}</div>`).join("")}
+    ${(d.sections||[]).map((s,i)=>secItem(ep, s, d.links.length+i+1, (+s.similarity).toFixed(2))).join("")}</div>`;
+  wire();
+});}
+
+function openSearch(q){ return level(async ()=>{
+  $("#detail").innerHTML = `<p class="hint">Searching…</p>`;
+  const got = await each("search", {q, n: 40});
+  L = {kind:"search", q};
+  // Size by rank, not by score: hybrid scores sit close together, so a score
+  // scale would hide the order. Each server keeps its own ranking.
+  let nodes = [], links = [];
+  for(const {ep, d} of got){
+    if(!d) continue;
+    nodes = nodes.concat(d.results.map((m,i)=>m.type==="section"
+      ? {key:K(ep, "sec:"+m.ref+"#"+i), kind:"mem", ep, sec:m, label:m.ref, cat:"sections", num:i+1,
+         rank:i+1, r: Math.max(9, 16 - i*0.2), ...disc(nodes.length+i, 22)}
+      : {key:K(ep, m.id), kind:"mem", ep, id:m.id, label:m.title, cat:m.category, num:i+1,
+         rank:i+1, r: Math.max(9, 16 - i*0.2), ...disc(nodes.length+i, 22)}));
+    links = links.concat(d.links.map(l=>({a:K(ep, l.a), c:K(ep, l.b), s:l.s})));
+  }
+  setGraph(nodes, links);
+  const hits = got.filter(x=>x.d).map(x=>x.d.results.length).reduce((a,b)=>a+b, 0);
+  $("#gcount").textContent = `search · ${hits} hits · ${G.links.length} links`;
+  crumbs();
+  const item = (ep, m, i) => m.type==="section"
+    ? `<div class="nbi sec" data-ep="${ep}" data-sec="${esc(m.ref)}" data-scope="${esc(m.scope)}" data-repo="${esc(m.repo)}" data-path="${esc(m.path)}"><span class="sim">${(+m.score).toFixed(3)}</span><span class="no">${i+1}.</span> <span class="mark scope">section</span> <span class="ref">${esc(m.ref)}</span><span class="hp">${esc(m.heading_path)}</span><span class="snip">${esc(cut(m.snippet, 200))}</span><span class="sub2">semantic ${(+m.semantic).toFixed(3)} &middot; keyword ${(+m.keyword).toFixed(3)}</span></div>`
+    : `<div class="nbi" data-ep="${ep}" data-id="${esc(m.id)}"><span class="sim">${(+m.score).toFixed(3)}</span><span class="no">${i+1}.</span> <span class="mark scope">memory</span> ${esc(cut(m.title, 90))}<span class="sub2">semantic ${(+m.semantic).toFixed(3)} &middot; keyword ${(+m.keyword).toFixed(3)} &middot; <span style="white-space:nowrap">${fmtDay(m.created_at)}</span></span></div>`;
+  $("#detail").innerHTML = `
+    <span class="cat" style="background:var(--accent)">search</span>
+    <div class="meta">memories and file sections in one hybrid ranking (0.7 semantic + 0.3 keyword) per server &middot; bigger node = higher rank</div>`
+    + got.map(({ep, d, err})=>epHead(ep) + epErr({ep, err}) + (d ? `
+    ${d.tags.length?`<div class="meta" style="margin:14px 0 6px">tags of the memory hits</div>
+    <div class="tags">${d.tags.map(t=>`<span class="tag go" data-ep="${ep}" data-tag="${esc(t.tag)}">${esc(t.tag)} ${t.count}</span>`).join("")}</div>`:""}
+    <div class="nb"><div class="meta" style="margin:14px 0 6px">${d.results.length?"results, best first":"no hits"}</div>
+    ${d.results.map((m,i)=>item(ep, m, i)).join("")}</div>` : "")).join("");
+  wire();
+});}
+
+function up(){
+  if(L.kind==="mem" || L.kind==="file"){
+    const f = L.from;
+    if(f && f.kind==="tag") return openTag(f.tag, f.ep);
+    if(f && f.kind==="search") return openSearch(f.q);
+    return openTop();
+  }
+  if(L.kind!=="top") return openTop();
+}
+// Detail panel items: a memory row opens that memory, a tag chip that tag, a
+// section row its file. Hovering an item rings its node on the canvas, when
+// the level draws it.
+const epOf = el => el.dataset.ep || L.ep || "p";
+function wire(){
+  $("#detail").querySelectorAll("[data-id]").forEach(el=>el.onclick = ()=>openMem(el.dataset.id, epOf(el)));
+  $("#detail").querySelectorAll("[data-tag]").forEach(el=>el.onclick = ()=>openTag(el.dataset.tag, epOf(el)));
+  $("#detail").querySelectorAll("[data-sec]").forEach(el=>el.onclick = ()=>{
+    const s = el.dataset;
+    if(L.kind!=="file" && s.path) openFile(epOf(el), s.scope, s.repo, s.path, s.sec);
+  });
+  $("#detail").querySelectorAll("[data-id],[data-tag],[data-sec]").forEach(el=>{
+    el.onmouseenter = ()=>{ listHot = nodeOf(el) || null; draw(); };
+    el.onmouseleave = ()=>{ listHot = null; draw(); };
+  });
+}
+let listHot = null;               // the node a hovered panel item points at
+const nodeOf = el => {
+  const s = el.dataset, ep = epOf(el);
+  if(s.sec) return G.nodes.find(n=>n.sec && n.ep===ep && n.sec.ref===s.sec);
+  if(s.id) return G.nodes.find(n=>n.kind==="mem" && n.ep===ep && n.id===s.id);
+  if(s.tag) return G.nodes.find(n=>n.kind!=="mem" && n.ep===ep && n.tag===s.tag);
+  return null;
+};
+function panelHot(n){
+  const d = $("#detail");
+  d.querySelectorAll(".hot").forEach(x=>x.classList.remove("hot"));
+  if(!n) return;
+  const sel = n.sec ? `[data-sec="${CSS.escape(n.sec.ref)}"]`
+    : n.kind==="mem" ? `[data-id="${CSS.escape(n.id)}"]`
+    : `[data-tag="${CSS.escape(n.tag)}"]`;
+  const el = d.querySelector(`.nbi${sel}`) || d.querySelector(sel);
+  if(!el) return;
+  el.classList.add("hot");
+  const top = el.offsetTop, bot = top + el.offsetHeight;
+  if(top < d.scrollTop) d.scrollTop = top - 8;
+  else if(bot > d.scrollTop + d.clientHeight) d.scrollTop = bot - d.clientHeight + 8;
+}
+// The path back up: [label, action] pairs, the last one (no action) is here.
+function crumbs(){
+  const top = ["All topics", openTop];
+  const team = L.ep==="t" && MODE!=="t" ? "team · " : "";
+  let parts;
+  if(L.kind==="top") parts = [["All topics"]];
+  else if(L.kind==="tag") parts = [top, [team+"#"+L.tag]];
+  else if(L.kind==="search") parts = [top, ["search: "+cut(L.q, 50)]];
+  else {
+    const f = L.from;
+    parts = [top];
+    if(f && f.kind==="tag") parts.push([team+"#"+f.tag, ()=>openTag(f.tag, f.ep)]);
+    if(f && f.kind==="search") parts.push(["search: "+cut(f.q, 40), ()=>openSearch(f.q)]);
+    parts.push([L.kind==="file" ? team+L.repo+":"+cut(L.path, 60) : cut(L.title, 60)]);
+  }
+  $("#crumbs").innerHTML = parts.map((p,i)=>p[1] ? `<a data-i="${i}">${esc(p[0])}</a>` : `<span class="here">${esc(p[0])}</span>`).join(" › ")
+    + `<span class="readout" id="readout">${esc(readout)}</span>`;
+  $("#crumbs").querySelectorAll("a").forEach(a=>a.onclick = ()=>parts[+a.dataset.i][1]());
+}
+
+/* legend: the categories on screen, each a toggle */
+function legend(){
+  const n = new Map();
+  for(const x of G.nodes) if(x.kind!=="rel" && x.cat) n.set(x.cat, (n.get(x.cat)||0)+1);
+  const cats = Object.keys(CATCOLORS).filter(c=>n.has(c)).concat([...n.keys()].filter(c=>!(c in CATCOLORS)));
+  $("#legend").innerHTML = cats.map(c=>`<button class="lg${hiddenCats.has(c)?" off":""}" data-c="${esc(c)}"><span class="sw" style="background:${catColor(c)}"></span>${esc(c)} ${n.get(c)}</button>`).join("");
+  $("#legend").querySelectorAll(".lg").forEach(b=>b.addEventListener("click",()=>{
+    const c=b.dataset.c;
+    hiddenCats.has(c)?hiddenCats.delete(c):hiddenCats.add(c);
+    b.classList.toggle("off");
+    reheat(); draw();
+  }));
+}
+
+$("#q").addEventListener("keydown", ev=>{ if(ev.key==="Enter" && ev.target.value.trim()) openSearch(ev.target.value.trim()); });
+$("#topn").addEventListener("change", ()=>{ if(L.kind==="top") openTop(); });
+
+/* personal / team switch */
+function showEps(){
+  const off = !TEAM ? ` disabled title="set a team server in the settings menu"` : "";
+  $("#eps").innerHTML = [["p","personal"],["t", TEAM ? "team" : "team (not set)"],["b","both"]]
+    .map(([k,l])=>`<button type="button" data-m="${k}" class="${MODE===k?"on":""}"${k==="p"?"":off}>${l}</button>`).join("");
+  $("#eps").querySelectorAll("button").forEach(b=>b.addEventListener("click", ()=>{
+    if(b.disabled || MODE===b.dataset.m) return;
+    MODE = b.dataset.m;
+    try{ localStorage.setItem(MODE_KEY, MODE); }catch(_){}
+    viewChanged();
+  }));
+  $("#teamurl").value = TEAM ? TEAM.url : "";
+}
+// A server switch starts over at the top level with an empty search box:
+// a search typed for one server is not a search on the other. A switch
+// while a level is still loading runs once that level is done, so the old
+// server's results never stay on screen.
+function viewChanged(){
+  $("#q").value = "";
+  showEps(); renderStats();
+  if(busy) topAfter = true; else openTop();
+  fpage = {p:0, t:0}; renderFeed();
+}
+$("#teamform").addEventListener("submit", ev=>{
+  ev.preventDefault();
+  const url = $("#teamurl").value.trim(), key = $("#teamkey").value.trim() || (TEAM && TEAM.key);
+  if(!/^https?:\/\//.test(url) || !key) return;
+  TEAM = {url, key};
+  try{ localStorage.setItem(TEAM_KEY, JSON.stringify(TEAM)); }catch(_){}
+  $("#teamkey").value = ""; $("#menu").open = false; showEps();
+});
+$("#teamclear").addEventListener("click", ()=>{
+  TEAM = null; MODE = "p";
+  try{ localStorage.removeItem(TEAM_KEY); localStorage.setItem(MODE_KEY, MODE); }catch(_){}
+  $("#menu").open = false; viewChanged();
+});
+showEps();
+renderStats();
+crumbs();
+openTop();
+
+/* ---- feed ---- */
+const PAGE_SIZE = 50;
+let ffilter = (ST.today ? "today" : "all"), fpage = {p:0, t:0};
+const fdefs=[["today",`today (${ST.today ?? 0})`],["all",`all (${ST.memories ?? 0})`]];
+// The newest indexed file sections (the server keeps the newest 200).
+if(ST.files) fdefs.push(["indexed",`last indexed (${ST.recent_sections ?? 0})`]);
+$("#filters").innerHTML = fdefs.map(([k,l])=>`<button class="fbtn${k===ffilter?" on":""}" data-f="${k}">${l}</button>`).join("");
+$("#filters").querySelectorAll(".fbtn").forEach(b=>b.addEventListener("click",()=>{
+  ffilter=b.dataset.f; fpage={p:0, t:0};
+  $("#filters").querySelectorAll(".fbtn").forEach(x=>x.classList.toggle("on",x===b));
+  renderFeed();
+}));
+// The store follows the view: one column per server, side by side in "both",
+// each with its own pager.
+async function renderFeed(){
+  const eps = modeEps();
+  const box = $("#feedcols");
+  box.classList.toggle("two", eps.length > 1);
+  box.innerHTML = eps.map(ep=>`<div data-col="${ep}">${eps.length>1||TEAM?`<div class="eph">${EPNAME[ep]} <span class="n"></span></div>`:""}<div class="feedframe"><div class="feed"></div></div><div class="pager"></div></div>`).join("");
+  const counts = await Promise.all(eps.map(ep=>renderCol(ep, box.querySelector(`[data-col="${ep}"]`))));
+  $("#fcount").textContent = counts.join(" · ");
+}
+async function renderCol(ep, col){
+  let d;
+  try{ d = await api("feed", {filter: ffilter, page: fpage[ep]}, ep); }
+  catch(e){ col.querySelector(".feed").innerHTML = `<p class="note">The store could not be loaded: ${esc(e.message)}</p>`; return `${EPNAME[ep]}: error`; }
+  const page = fpage[ep] = d.page;
+  const count = d.total > PAGE_SIZE
+    ? `${page*PAGE_SIZE+1}-${page*PAGE_SIZE+d.items.length} of ${d.total}`
+    : `${d.total} shown`;
+  const head = col.querySelector(".eph .n");
+  if(head) head.textContent = count;
+  const pager = col.querySelector(".pager");
+  pager.innerHTML = d.total <= PAGE_SIZE ? "" :
+    `<button data-d="-1"${page===0?" disabled":""}>&larr; prev</button>` +
+    `<span>page ${page+1} of ${d.pages}</span>` +
+    `<button data-d="1"${page>=d.pages-1?" disabled":""}>next &rarr;</button>`;
+  // A page turn also moves the "1-50 of N" in the store heading.
+  pager.querySelectorAll("button").forEach(b=>b.addEventListener("click", async ()=>{
+    fpage[ep] += +b.dataset.d;
+    const c = await renderCol(ep, col);
+    if(modeEps().length === 1) $("#fcount").textContent = c;
+  }));
+  col.querySelector(".feedframe").scrollTop = 0;
+  // Rendered by what the server answered: an older server lists memories
+  // for a filter it does not know.
+  const feed = col.querySelector(".feed");
+  if(d.filter==="indexed"){
+    feed.innerHTML = d.items.map(s=>`
+    <div class="card sec" data-scope="${esc(s.scope)}" data-repo="${esc(s.repo)}" data-path="${esc(s.path)}" data-sec="${esc(s.ref)}">
+      <div class="hd">
+        <span class="mark scope">section</span>
+        <span class="ref">${esc(s.ref)}</span>
+        ${MULTI&&s.scope?`<span class="mark scope">${esc(s.scope)}</span>`:""}
+        <span class="dt">${fmtDate(s.indexed_at)}</span>
+      </div>
+      <div class="body">${esc(s.heading_path || s.title)}</div>
+    </div>`).join("");
+    feed.querySelectorAll(".card.sec").forEach(el=>el.addEventListener("click", ()=>{
+      const s = el.dataset; openFile(ep, s.scope, s.repo, s.path, s.sec);
+    }));
+    return (TEAM ? EPNAME[ep] + " " : "") + count;
+  }
+  feed.innerHTML = d.items.map(m=>`
+    <div class="card">
+      <div class="hd">
+        <span class="badge" style="background:${catColor(m.category)}">${esc(m.category)}</span>
+        <span class="src">${esc(srcName(m))}</span>
+        ${m.today?'<span class="mark today">today</span>':""}
+        ${MULTI&&m.scope?`<span class="mark scope">${esc(m.scope)}</span>`:""}
+        <span class="dt">${fmtDate(m.created_at)}</span>
+      </div>
+      <div class="body">${esc(m.content)}</div>
+      ${m.tags.length?`<div class="tags">${m.tags.map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>`:""}
+    </div>`).join("");
+  return (TEAM ? EPNAME[ep] + " " : "") + count;
+}
+// After the first graph level, so the readout shows the graph request first.
+setTimeout(renderFeed, 0);
+</script>

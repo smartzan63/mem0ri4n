@@ -1,0 +1,9 @@
+# Example only: replace the placeholder owners with your own users or teams.
+# GitHub reads this file from the repo root, .github/ or docs/.
+# GitLab reads it from the root, .gitlab/ or docs/.
+
+# Default reviewers for every page.
+*               @example-org/docs-reviewers
+
+# Critical path: operational procedures need a review by the operators.
+/runbooks/      @example-org/operators

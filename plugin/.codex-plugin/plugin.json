@@ -1,0 +1,19 @@
+{
+  "name": "mem0ri4n",
+  "version": "0.28.9",
+  "description": "Connects Codex to a personal and/or team mem0ri4n server: memory MCP tools, prompt recall and doc pointers.",
+  "author": { "name": "mem0ri4n" },
+  "license": "MIT",
+  "keywords": ["memory", "mcp", "recall"],
+  "skills": "./skills/",
+  "mcpServers": "./codex-mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "mem0ri4n",
+    "shortDescription": "Long-term memory from your own and your team's mem0ri4n server",
+    "longDescription": "Recall stored memories on every prompt, point to indexed docs, and give the agent memory tools. Modes: personal, both (personal plus a search-only team server) and team (headless agents, read-only).",
+    "developerName": "mem0ri4n",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write"]
+  }
+}

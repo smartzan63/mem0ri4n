@@ -1,0 +1,95 @@
+{
+  "name": "mem0ri4n",
+  "version": "0.28.9",
+  "description": "Connects Claude Code to a personal and/or team mem0ri4n server: memory MCP tools, prompt recall and doc pointers.",
+  "author": {
+    "name": "mem0ri4n"
+  },
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "mcp",
+    "recall"
+  ],
+  "userConfig": {
+    "mode": {
+      "type": "string",
+      "title": "Mode",
+      "description": "auto: the mode chosen in /mem0ri4n:connect, else personal. personal: your own server only. both: your server plus a team server (search only). team: team server only, for headless agents.",
+      "options": [
+        "auto",
+        "personal",
+        "both",
+        "team"
+      ],
+      "default": "auto"
+    },
+    "server_url": {
+      "type": "string",
+      "title": "Personal server URL",
+      "description": "MCP endpoint of your own mem0ri4n server, for example http://127.0.0.1:3000/mcp. Leave empty to set it with /mem0ri4n:connect.",
+      "default": ""
+    },
+    "api_key": {
+      "type": "string",
+      "title": "Personal API key",
+      "description": "Key for your own server (sent as x-api-key). Leave empty to paste it in the /mem0ri4n:connect page instead.",
+      "sensitive": true
+    },
+    "team_url": {
+      "type": "string",
+      "title": "Team server URL",
+      "description": "MCP endpoint of the team mem0ri4n server (modes both and team).",
+      "default": ""
+    },
+    "team_key": {
+      "type": "string",
+      "title": "Team API key",
+      "description": "Key for the team server (modes both and team). Use a read-only key (r= only, no w=): the server then refuses every write made with it.",
+      "sensitive": true
+    },
+    "team_label": {
+      "type": "string",
+      "title": "Team label",
+      "description": "Label shown on recalled team hits.",
+      "default": "team"
+    },
+    "tools_scopes": {
+      "type": "string",
+      "title": "Repo recall scopes",
+      "description": "Comma list of scopes the doc pointer search reads, for example me,team. Empty: only the key's own scope.",
+      "default": ""
+    }
+  },
+  "mcpServers": {
+    "mem0ri4n": {
+      "type": "stdio",
+      "command": "bash",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh",
+        "bridge",
+        "personal"
+      ],
+      "env": {
+        "CLAUDE_PLUGIN_OPTION_MODE": "${user_config.mode}",
+        "CLAUDE_PLUGIN_OPTION_SERVER_URL": "${user_config.server_url}",
+        "CLAUDE_PLUGIN_OPTION_API_KEY": "${user_config.api_key}"
+      }
+    },
+    "mem0ri4n-team": {
+      "type": "stdio",
+      "command": "bash",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh",
+        "bridge",
+        "team"
+      ],
+      "env": {
+        "CLAUDE_PLUGIN_OPTION_MODE": "${user_config.mode}",
+        "CLAUDE_PLUGIN_OPTION_TEAM_URL": "${user_config.team_url}",
+        "CLAUDE_PLUGIN_OPTION_TEAM_KEY": "${user_config.team_key}",
+        "CLAUDE_PLUGIN_OPTION_TEAM_LABEL": "${user_config.team_label}"
+      }
+    }
+  }
+}

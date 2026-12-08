@@ -1,0 +1,65 @@
+#!/bin/sh
+# Git hook: start a mem0ri4n index run in the background after the repo's
+# history changed, and return at once, so a commit never waits on embedding.
+#
+# Install it under three names in the repo's hooks folder (the folder
+# `git config core.hooksPath` names, else .git/hooks):
+#   post-commit   a commit or an amend
+#   post-merge    a pull or merge that moved the branch
+#   post-rewrite  the end of a rebase (pull --rebase included)
+# Then set the command the hook runs, once per clone:
+#   git config mem0ri4n.indexCommand 'mem0ri4n index-repos --only notes'
+# Without that setting the hook exits 0 at once, so a clone on a device with
+# no index client (or a repo that shares its hooks folder across devices)
+# pays nothing.
+#
+# A second run while one is going is harmless: index-client.sh queues it
+# (single-flight lock), and the server lease stops two writers anyway.
+#
+# The command runs with git's repo-local variables (GIT_DIR, GIT_INDEX_FILE,
+# ...) cleared, so a git call inside it works on the repo it names, not on
+# this one; with MEM0RI4N_INDEX_TRIGGER=commit, so `index-repos` skips team
+# entries this machine does not write; detached in its own session (setsid,
+# else nohup), stdin from /dev/null. The log,
+# $XDG_STATE_HOME/mem0ri4n/git-hook.log (default ~/.local/state/...), gets
+# one line per hook (hook, repo, head, outcome; never the command, which
+# may hold secrets) plus the command's own output, and is cut to its last
+# 500 lines once it passes about 256 KB.
+
+cmd=$(git config --get mem0ri4n.indexCommand) || exit 0
+[ -n "$cmd" ] || exit 0
+
+hook=$(basename "$0")
+gitdir=$(git rev-parse --git-dir) || exit 0
+# A rebase fires post-commit for every replayed commit; post-rewrite at the
+# end covers it once. (post-rewrite itself runs while the rebase folder still
+# exists, so only post-commit checks it.)
+if [ "$hook" = post-commit ] && { [ -d "$gitdir/rebase-merge" ] || [ -d "$gitdir/rebase-apply" ]; }; then
+    exit 0
+fi
+# An amend fires post-commit and then post-rewrite; one run is enough.
+if [ "$hook" = post-rewrite ] && [ "${1:-}" = amend ]; then
+    exit 0
+fi
+
+state=${XDG_STATE_HOME:-$HOME/.local/state}/mem0ri4n
+mkdir -p "$state" 2>/dev/null || exit 0
+log=$state/git-hook.log
+top=$(git rev-parse --show-toplevel 2>/dev/null)
+head=$(git rev-parse --short HEAD 2>/dev/null)
+if [ -f "$log" ] && [ "$(wc -c <"$log")" -gt 262144 ]; then
+    tail -n 500 "$log" >"$log.tmp" 2>/dev/null && mv -f "$log.tmp" "$log"
+fi
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars 2>/dev/null)
+MEM0RI4N_INDEX_TRIGGER=commit
+export MEM0RI4N_INDEX_TRIGGER
+if command -v setsid >/dev/null 2>&1; then
+    how="setsid"
+    setsid sh -c "$cmd" </dev/null >>"$log" 2>&1 &
+else
+    how="nohup"
+    nohup sh -c "$cmd" </dev/null >>"$log" 2>&1 &
+fi
+printf '%s %s repo=%s head=%s started (%s)\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$hook" "$top" "$head" "$how" >>"$log"
+exit 0

@@ -1,0 +1,36 @@
+{
+  "mcpServers": {
+    "mem0ri4n": {
+      "command": "bash",
+      "args": [
+        "scripts/run.sh",
+        "bridge",
+        "personal",
+        "--harness",
+        "codex"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "XDG_CONFIG_HOME",
+        "MEM0RI4N_CONFIG_FILE",
+        "MEM0RI4N_TEAM_RECALL"
+      ]
+    },
+    "mem0ri4n-team": {
+      "command": "bash",
+      "args": [
+        "scripts/run.sh",
+        "bridge",
+        "team",
+        "--harness",
+        "codex"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "XDG_CONFIG_HOME",
+        "MEM0RI4N_CONFIG_FILE",
+        "MEM0RI4N_TEAM_RECALL"
+      ]
+    }
+  }
+}

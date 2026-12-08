@@ -1,0 +1,71 @@
+[
+ {
+  "source": "synthetic, shaped like a session command",
+  "command": "grep -ril \"demo sample app\\|demo-sample-app\" --include=*.md . | head -20; ls notes/active 2>/dev/null",
+  "expected_programs": [
+   "grep",
+   "head",
+   "ls"
+  ]
+ },
+ {
+  "source": "synthetic, shaped like a session command",
+  "command": "find / -name \"settings.gradle*\" -not -path \"*/proc/*\" -not -path \"*/node_modules/*\" 2>/dev/null | grep -i -E \"demo|sample|app\" | head; find / -type d -iname \"*demo*app*\" -not -path \"/proc/*\" 2>/dev/null | head; ls /home/user/.local/bin | grep -i gradle; ls /home/user/.local/share | head -50",
+  "expected_programs": [
+   "find",
+   "grep",
+   "head",
+   "ls"
+  ]
+ },
+ {
+  "source": "synthetic, shaped like a session command",
+  "command": "grep -n -i \"gradle\\|project path\\|repo\\|android\\|ads\\|publish\\|play console\\|aab\" notes/active/demo-sample-app/README.md | head -60",
+  "expected_programs": [
+   "grep",
+   "head"
+  ]
+ },
+ {
+  "source": "synthetic: start a server inside a dev container, then poll it",
+  "command": "cd /work/demo && devbox run --name dev -- bash -lc 'nohup /opt/demo/bin/demo-server --model /work/demo/model.bin --threads 4 --host 127.0.0.1 --port 8080 > /work/demo/server.log 2>&1 &' ; for i in $(seq 1 15); do curl -s -m 2 127.0.0.1:8080/health && break; sleep 1; done; echo; tail -2 server.log",
+  "expected_programs": [
+   "cd",
+   "devbox",
+   "seq",
+   "curl",
+   "break",
+   "sleep",
+   "echo",
+   "tail"
+  ]
+ },
+ {
+  "source": "synthetic SessionStart hook command",
+  "command": "MEM0RI4N_ROOT=/work/notes MEM0RI4N_KEY=\"$(cat ~/.config/mem0ri4n/key 2>/dev/null)\" MEM0RI4N_URL=http://server.example:3000/mcp \"/work/mem0ri4n/hooks/claude-code/session-start.sh\"",
+  "expected_programs": [
+   "session-start.sh"
+  ]
+ },
+ {
+  "source": "synthetic python heredoc",
+  "command": "cd /work/repo && python3 - <<'EOF'\np='docs/notes.md'; s=open(p).read()\nold=\"First note.\"\nassert old in s\ns=s.replace(old,\"(a) is applied in a revised form (see the README: `setup.sh` kept). b, c and d are not.\",1)\nopen(p,'w').write(s)\nEOF\ngit add docs/notes.md && git commit -q -F /tmp/scratch/msg4.txt && git log --oneline origin/main..HEAD && git diff --stat origin/main..HEAD | tail -1",
+  "expected_programs": [
+   "cd",
+   "python3",
+   "git",
+   "tail"
+  ]
+ },
+ {
+  "source": "synthetic: two commit-message heredocs",
+  "command": "S=/tmp/scratch\ncat > $S/msg-a.txt <<'EOF'\nAdd a config loader (1.2.0)\n\n- load: read settings from a file, then from the environment;\n  the environment wins.\n- check: print the merged settings without secrets.\n\nCo-Authored-By: Example <noreply@example.com>\nEOF\ncat > $S/msg-b.txt <<'EOF'\nnotes: test plan\n\n- plan.md: five sample cases, two still open.\nEOF\nbash scripts/check.sh $S/msg-a.txt $S/msg-b.txt; echo exit=$?\ngrep -rniE 'secret|token' fixtures/ | head; echo grep_exit=$?",
+  "expected_programs": [
+   "cat",
+   "bash",
+   "echo",
+   "grep",
+   "head"
+  ]
+ }
+]

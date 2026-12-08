@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [
+        { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" session-start", "timeout": 10 }
+      ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [
+        { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" prompt", "timeout": 10, "statusMessage": "Recalling mem0ri4n memories" },
+        { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" tools", "timeout": 10 }
+      ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [
+        { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" tools", "timeout": 10 }
+      ] },
+      { "matcher": "Read", "hooks": [
+        { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" tools", "timeout": 10 }
+      ] }
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "Bash", "hooks": [
+        { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" tools", "timeout": 10 }
+      ] }
+    ]
+  }
+}

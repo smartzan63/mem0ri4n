@@ -1,0 +1,64 @@
+[package]
+name = "mem0ri4n"
+version = "0.28.9"
+edition = "2021"
+description = "Long-term memory for coding agents, served over MCP by one Rust binary"
+license = "MIT"
+repository = "https://github.com/smartzan63/mem0ri4n"
+default-run = "mem0ri4n"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false }
+# mem0ri4n-recall (the hook client binary) only: local time and file locks.
+libc = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
+tracing = "0.1"
+# mem0ri4n-recall only, and only for https:// MEM0RI4N_URLs; http:// uses std.
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Lint policy: `make lint` denies every warning, so "warn" here means "fails
+# the gate". Each allowed pedantic lint carries the reason it is off.
+[lints.rust]
+missing_debug_implementations = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Internal library behind two binaries, not a published API: callers read the
+# source, and errors are anyhow chains with context.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Would put #[must_use] on nearly every getter without catching real misuse.
+must_use_candidate = "allow"
+# Function length is a review judgement; splitting handlers is refactoring.
+too_many_lines = "allow"
+# Counts and scores converted to f32/f64 stay far below 2^24.
+cast_precision_loss = "allow"
+# Flags pairs like a_id/b_id or lo/hi that read fine.
+similar_names = "allow"
+# Every hit is a test assert against an exact constant the code produced.
+float_cmp = "allow"
+# Markdown discovery is case-sensitive on purpose, like git's `*.md` pathspec.
+case_sensitive_file_extension_comparisons = "allow"
+
+# print_stdout stays off: both binaries write CLI and hook output to stdout
+# by contract. unsafe_code is forbidden in the lib and server roots instead
+# of here, because mem0ri4n-recall calls libc.
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+expect_used = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"

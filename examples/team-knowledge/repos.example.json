@@ -1,0 +1,3 @@
+{ "repos": [
+  { "scope": "team", "name": "team-knowledge", "path": "/srv/mem0ri4n/repos/team-knowledge",
+    "kind": "team", "writer": true, "exclude": ["drafts/**"] } ] }

@@ -1,0 +1,13 @@
+# Runtime-only image for a prebuilt static musl binary (`make musl` writes
+# it to builds/mem0ri4n-musl).
+# The console template is include_str!-compiled into the binary.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY builds/mem0ri4n-musl /usr/local/bin/mem0ri4n
+COPY LICENSE.md /usr/share/doc/mem0ri4n/LICENSE.md
+ENV MEM0RI4N_DB_PATH=/data/mem0ri4n.db
+# The binary binds 127.0.0.1 by default; a published container port needs all interfaces.
+ENV MEM0RI4N_BIND=0.0.0.0
+EXPOSE 3000
+ENTRYPOINT ["mem0ri4n"]

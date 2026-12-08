@@ -1,0 +1,6 @@
+target
+hooks
+docs
+tools/console/build.py
+tools/console/README.md
+.git

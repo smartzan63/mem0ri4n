@@ -1,0 +1,37 @@
+name: CI
+
+'on': [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v4
+      # The Makefile pins the toolchain: new Clippy releases add lints, so a
+      # floating one would turn the gate red on its own.
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain=$(make -s print-rust-toolchain)
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
+          rustup override set "$toolchain"
+      - uses: Swatinem/rust-cache@v2
+      # make lint runs ruff, shellcheck and actionlint through uvx at the
+      # versions pinned in the Makefile.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: '0.11.21'
+      - name: Lint Rust, Python, shell scripts and workflows
+        run: make lint
+      - name: Run Rust tests
+        run: cargo test
+      - name: Run hook and index client tests
+        shell: bash
+        run: |
+          for test_file in hooks/claude-code/test_*.py hooks/git/test_*.py deploy/test_*.py deploy/embedder/test_*.py; do
+            python3 "$test_file" || exit 1
+          done

@@ -1,0 +1,12 @@
+# Oldest Python the hook scripts are expected to run on.
+target-version = "py39"
+line-length = 100
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL", "BLE"]
+ignore = [
+    # Status codes, exit codes and test expectations read clearer inline.
+    "PLR2004",
+    # Function size and argument counts are a review judgement, not a gate.
+    "PLR09",
+]

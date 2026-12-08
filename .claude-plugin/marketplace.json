@@ -1,0 +1,12 @@
+{
+  "name": "mem0ri4n",
+  "owner": { "name": "mem0ri4n" },
+  "description": "Long-term memory for coding agents: MCP tools and recall hooks for Claude Code and Codex.",
+  "plugins": [
+    {
+      "name": "mem0ri4n",
+      "source": "./plugin",
+      "description": "Connects Claude Code or Codex to a mem0ri4n server: memory MCP tools, prompt recall and doc pointers."
+    }
+  ]
+}
