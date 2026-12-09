@@ -3,6 +3,20 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The first public release is 0.28.9.
 
+## [0.28.11] - 2026-12-09
+
+### Added
+
+- `mem0ri4n --version` (or `-V`) prints the version and exits.
+
+### Fixed
+
+- An unknown argument to `mem0ri4n` now fails at once. Before, the server
+  first loaded its keys and created `mem0ri4n.db` in the current folder,
+  so a typo or `--version` left an empty database behind.
+- Three tests assumed Linux and failed on macOS: a case-insensitive disk,
+  the "connection refused" errno (61 on macOS) and `ps -o sid`.
+
 ## [0.28.10] - 2026-12-08
 
 ### Changed

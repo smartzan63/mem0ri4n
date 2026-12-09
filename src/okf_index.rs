@@ -580,7 +580,13 @@ mod tests {
         let r = write_indexes(&dir, &[]).unwrap();
         assert_eq!(r.skipped_hand_written, ["docs/INDEX.md"]);
         assert_eq!(read(&dir, "docs/INDEX.md"), "# My own index\n");
-        assert!(!dir.join("docs/index.md").exists());
+        // By name, not exists(): a case-insensitive disk (macOS) finds INDEX.md
+        // under either spelling.
+        let names: Vec<String> = std::fs::read_dir(dir.join("docs"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!names.iter().any(|n| n == "index.md"), "{names:?}");
         assert_eq!(r.written, ["index.md"]);
         let root = read(&dir, "index.md");
         assert!(root.contains("- [docs/](docs/INDEX.md)"), "{root}");

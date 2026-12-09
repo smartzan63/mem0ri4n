@@ -705,8 +705,10 @@ mod tests {
         assert!(!dir.join("recall/s-down").exists());
         let log = fs::read_to_string(dir.join("capture.log")).unwrap();
         assert!(log.contains("recall unavailable, claim released for session s-down"));
+        // The errno differs per OS (111 on Linux, 61 on macOS); the text does not.
         assert!(
-            log.contains("recall personal unavailable (URLError: <urlopen error [Errno 111]"),
+            log.contains("recall personal unavailable (URLError: <urlopen error [Errno ")
+                && log.contains("Connection refused"),
             "{log}"
         );
         assert!(!log.contains("nothing relevant"), "{log}");

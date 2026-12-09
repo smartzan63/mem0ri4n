@@ -321,7 +321,7 @@ mod tests {
         let dir = tmp("trigger");
         let out = dir.join("out");
         let cmd = format!(
-            "echo \"trigger=$MEM0RI4N_INDEX_TRIGGER idx=${{GIT_INDEX_FILE-unset}} sid=$(ps -o sid= -p $$ | tr -d ' ') pid=$$\" >> {}",
+            "echo \"trigger=$MEM0RI4N_INDEX_TRIGGER idx=${{GIT_INDEX_FILE-unset}} sid=$(python3 -c 'import os; print(os.getsid(0))') pid=$$\" >> {}",
             out.display()
         );
         std::env::set_var("GIT_INDEX_FILE", ".git/index");

@@ -182,11 +182,23 @@ fn webhook_config(
     )))
 }
 
+const MAIN_USAGE: &str = "usage: mem0ri4n [--version | reembed | index-repo --repo <path> --scope <scope> [--name <name>] [--exclude <glob>]... [--allow-slow] [--remote <url> [--ref <ref>]] | index-repos [--config <file>] [--remote <url>] [--only <name>]... [--allow-slow] [--print-key-envs] | okf-index --repo <path> [--exclude <glob>]... | hash-key <key>]";
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let subcommand = args.next();
     let rest: Vec<String> = args.collect();
+    // Checked before logging, keys or the db, so a wrong argument changes
+    // nothing on disk and starts no server.
+    match subcommand.as_deref() {
+        Some("--version" | "-V") => {
+            println!("mem0ri4n {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        None | Some("reembed" | "index-repo" | "index-repos" | "okf-index" | "hash-key") => {}
+        Some(other) => anyhow::bail!("unknown subcommand '{other}'; {MAIN_USAGE}"),
+    }
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     // Scripts parse the JSON report on stdout, so logs must not mix in.
@@ -533,9 +545,7 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!(reembedded = n, "reembed complete");
             return Ok(());
         }
-        Some(other) => anyhow::bail!(
-            "unknown subcommand '{other}'; usage: mem0ri4n [reembed | index-repo --repo <path> --scope <scope> [--name <name>] [--exclude <glob>]... [--allow-slow] [--remote <url> [--ref <ref>]] | index-repos [--config <file>] [--remote <url>] [--only <name>]... [--allow-slow] [--print-key-envs] | okf-index --repo <path> [--exclude <glob>]... | hash-key <key>]"
-        ),
+        Some(other) => anyhow::bail!("unknown subcommand '{other}'; {MAIN_USAGE}"),
     }
 
     // So the first recall after a restart does not pay for the build.

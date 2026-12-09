@@ -14,6 +14,7 @@ the hook client (`mem0ri4n-recall`) and the plugin helper
 (`mem0ri4n-connect`) into `~/.local/bin`. Add that directory to
 your shell's `PATH` if needed. To choose another directory, pass it as the
 first argument, for example `sh install.sh "$HOME/bin"`.
+`mem0ri4n --version` shows which version is installed.
 
 The installer copies the licence to `~/.local/share/mem0ri4n/LICENSE.md`
 and the embedder kit (`model.env`, `fetch-model.sh`,
