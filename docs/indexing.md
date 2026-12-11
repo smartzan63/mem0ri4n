@@ -62,10 +62,11 @@ with its own lease. Default list: `~/.config/mem0ri4n/repos.json`, or
 - `--only <name>` or `--only <scope>/<name>` picks entries; `--remote`,
   `--allow-slow` work as for `index-repo`.
 - One failing repo does not stop the others. stdout is one JSON report with
-  a `status` per repo (`ok`, `lease-held`, `behind`, `refused`, `failed`,
-  `not-default-branch`, `team-skipped`); exit 0 when none failed, 3 when
-  some failed, 1 when all failed.
-- `MEM0RI4N_INDEX_SELF=small` is one budget for the whole run.
+  a `status` per repo (`ok`, `partial`, `lease-held`, `load`, `behind`,
+  `refused`, `failed`, `not-default-branch`, `team-skipped`); exit 0 when
+  none failed, 3 when some failed, 1 when all failed.
+- `MEM0RI4N_INDEX_SELF=small` is one budget for the whole run (see
+  [Self-indexing on a small shared host](#self-indexing-on-a-small-shared-host)).
 - A repo removed from the list keeps its rows; nothing is pruned.
 
 The index client (`index-client.sh` in the kit dir
@@ -86,13 +87,15 @@ which triggers may write it:
   clone's own rewritten unpushed commits (see below). One machine writes a
   personal slot; a second machine gets its own scope or name.
 - `"kind": "team"` (the default): published text. A `--remote` run reads
-  `origin/main`, so only pushed work reaches the shared scope. It never
-  rewinds. One machine writes it, the one holding the team write key; mark
-  its entry `"writer": true`.
+  `origin/main`, so only pushed work reaches the shared scope. It follows
+  upstream: after a successful fetch it rewinds over a force push (see
+  below), and otherwise never. One machine writes it, the one holding the
+  team write key; mark its entry `"writer": true`.
 
 An explicit `ref` wins over the kind's default.
 
-Triggers, all cheap when nothing changed. Each tells `index-repos` what
+Triggers, all cheap when nothing changed (an entry on a remote-tracking ref
+costs one fetch of its branch, at most 60 seconds). Each tells `index-repos` what
 started it, with `--trigger commit|session|idle|manual` or the env variable
 `MEM0RI4N_INDEX_TRIGGER` (the hook and session start set it, so configured
 commands need no change). On `commit`, `session` and `idle`, team entries
@@ -134,15 +137,17 @@ default, runs every entry.
   your push routine, or on a team server the push webhook below).
 
 `index-repos --check` reads the state of each entry without a lease or an
-embedder and reports `current`, `stale`, `blocked` (with a reason: the
+embedder (it does fetch a remote-tracking ref first, as the run does; see
+below) and reports `current`, `stale`, `catching-up` (stale, and the last
+run was partial; the reason has `done/pending` texts), `blocked` (with a reason: the
 store holds a commit this clone lacks or cannot move from, or embeds with
 another model), `failed` (server unreachable, missing key), or the
 `not-default-branch` / `team-skipped` gates. It also compares a config
 fingerprint (excludes, model, document prefix, kind) stored with the commit
 marker, so a changed exclude is `stale` and the next run is a full pass. Exit
 codes: 4 nothing to do, 0 something is stale, 5 something is blocked or
-failed and nothing is stale. `index-client.sh` skips the embedder start on 4
-(`current`) and 5 (`blocked`), runs only the stale entries on 0, and runs
+failed and nothing is stale (`catching-up` counts as stale). `index-client.sh` skips the embedder start on 4
+(`current`) and 5 (`blocked`), runs only the stale and catching-up entries on 0, and runs
 everything on any other exit (an older binary). It also runs one at a time:
 a trigger that finds a run going is queued and the running one goes again
 once (at most 3 runs in a row).
@@ -154,11 +159,70 @@ or `failed` for more than 24 hours, `mem0ri4n-recall session-start` adds one
 line about it to the agent's context, read from that file with no network
 call.
 
-A run never moves the store back to an older commit, with one exception: a
-personal entry's commit that only this clone had (no remote branch contains
-it) and that an amend or a rebase rewrote. Then the run indexes the new
-commit and reports `rewound`. A ref under `origin/` and a team entry never
-rewind; `MEM0RI4N_INDEX_ALLOW_REWIND=1` forces it.
+When an entry's ref resolves to a remote-tracking ref
+(`refs/remotes/<remote>/<branch>`, such as `origin/main`), the run and
+`--check` first fetch exactly that branch: `git fetch <remote>
++refs/heads/<branch>:refs/remotes/<remote>/<branch>`, with a 60 second
+timeout, no terminal prompt and stdin closed. The run fetches after it
+takes the lease and before it judges the stored commit, and it keeps the
+head it read after the fetch for the whole run. `HEAD`, local branches,
+commit ids and the working tree are never fetched. The report has a
+`fetch` object (`result` `ok`, `failed` or `skipped`, `detail` with git's
+error or why it was skipped, `upstream`, `fetch_ms`, `head_before`,
+`head_after`) and a `verdict` with the reason the run went on, rewound or
+skipped.
+
+A run never moves the store back to an older commit, with two exceptions:
+
+- After a successful fetch, the fetched tip decides. A stored commit that
+  is not an ancestor of it was force-pushed away upstream (an amend, a
+  rebase, a reset), so the run follows: an incremental diff between the
+  two commits when this clone has the stored one, a full pass otherwise
+  (unchanged rows are kept by hash, so it embeds only what changed). Other
+  branches, forks and stale refs that still contain the old commit do not
+  count. The report sets `rewound` to a reason that starts with
+  `upstream force push` and names the old and the new commit. In a shallow
+  clone the run cannot tell a force push from cut-off history, so it skips
+  and says so.
+- A personal entry's commit that only this clone had (no remote branch
+  contains it) and that an amend or a rebase rewrote. Then the run indexes
+  the new commit and reports `rewound` with an `unpushed` reason.
+
+When the fetch fails or times out, a remote-tracking ref never rewinds: the
+run skips as `behind` (`--check`: `blocked`) whenever the stored commit is
+missing here or is not an ancestor, and the reason carries the fetch error.
+A team entry on `HEAD` or a local branch never rewinds.
+`MEM0RI4N_INDEX_ALLOW_REWIND=1` forces a rewind in every case.
+
+### Self-indexing on a small shared host
+
+A server that indexes its own checkouts (no client with a GPU) embeds on
+its own CPU. Three settings keep that from starving other services there:
+
+- `MEM0RI4N_INDEX_SELF=small` with `MEM0RI4N_INDEX_SELF_MAX_TEXTS`: the
+  most texts one local run embeds. A larger backlog is never refused. The
+  run takes the files with the fewest pending texts first while the total
+  fits, writes them, and stops with mode `partial`: `embedded`,
+  `pending_after`, `files_processed`, `files_deferred`, the kept marker in
+  `base` and the target in `head`. The marker does not move, so the next
+  run starts from the same commit and finds the written files unchanged;
+  the run that fits moves the marker. A file that is over the budget on its
+  own is processed alone, so every run makes progress. Pick the budget from
+  the time per text on that host and the schedule interval, for example 60
+  texts at about 8 s each fits a 15 minute schedule with room to spare.
+  `off` still refuses every local run, `all` and `--allow-slow` have no
+  budget, and `--remote` runs are not limited.
+- `MEM0RI4N_INDEX_SELF_MAX_LOAD`: the run skips (status `load`, exit 0,
+  nothing written) while the 1-minute load average is above it.
+- The embedder's CPU limits come from the container runtime, see
+  [Embedder CPU limits](configuration.md#embedder-cpu-limits-container) and
+  `deploy/server/compose.example.yml`.
+
+Each run records its outcome for the slot (`current`, `partial`,
+`skipped`, `refused`, `error`, with marker, target and pending texts).
+`index-repos --check` shows it as `catching-up`, and the MCP `stats` tool
+lists it under `index_slots`. A remote run is recorded by the server when
+it sets the marker; a remote run's own skips and errors are not recorded.
 
 ## Browse by catalog (OKF)
 

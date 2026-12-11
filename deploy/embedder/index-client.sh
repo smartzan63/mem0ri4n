@@ -209,12 +209,13 @@ if [ -n "$batch" ]; then
         "${MEM0RI4N_BIN:-mem0ri4n}" index-repos --remote "$INDEX_SERVER_URL" \
         --config "$INDEX_REPOS_CONFIG" --check >"$checkdir/check.json"
     check_rc=$?
+    # `catching-up` is a stale entry whose last run was partial.
     # Entries print as `scope`, `name`, `status` first (6-space indent in
     # the pretty JSON); scope and name are checked to need no escaping.
     stale=$(awk '
         /^      "scope": / { s = $2; gsub(/[",]/, "", s) }
         /^      "name": /  { n = $2; gsub(/[",]/, "", n) }
-        /^      "status": "stale"/ { print s "/" n }' "$checkdir/check.json")
+        /^      "status": "(stale|catching-up)"/ { print s "/" n }' "$checkdir/check.json")
     rm -f "$checkdir/check.json"
     rmdir "$checkdir"
     case "$check_rc" in

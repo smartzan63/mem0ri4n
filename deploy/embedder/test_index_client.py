@@ -127,6 +127,15 @@ class ClientTest(unittest.TestCase):
         self.assertIn("--only team/b --only me/c", run)
         self.assertNotIn("--only me/a", run)
 
+    def test_catching_up_entries_run_like_stale_ones(self):
+        p = self.run_client(
+            FAKE_CHECK_RC="0", FAKE_STATUSES="me/a=current,me/b=catching-up"
+        )
+        self.assertEqual(self.last(p), "index-client: ran ok exit=0", p.stderr)
+        [run] = self.runs()
+        self.assertIn("--only me/b", run)
+        self.assertNotIn("--only me/a", run)
+
     def test_an_older_binary_exit_runs_every_entry(self):
         p = self.run_client(FAKE_CHECK_RC="1", FAKE_STATUSES="")
         self.assertEqual(self.last(p), "index-client: ran ok exit=0", p.stderr)

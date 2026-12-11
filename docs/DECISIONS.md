@@ -814,3 +814,87 @@ Layout replaced by "One plugin folder for Claude Code and Codex" below.
   lines in `connect` are marked. `make skills-sync` is gone;
   `make version-sync` checks that both manifests and the OpenCode package
   carry the `Cargo.toml` version.
+
+## Remote refs follow upstream force pushes after a fetch (0.29.0)
+
+- Problem: an entry that indexes `origin/main` never rewound. After a force
+  push upstream (an amend, a rebase, a reset) the stored commit is no longer
+  an ancestor of the new tip, so every later run skipped as `behind` and
+  every `--check` said `blocked`, until someone set
+  `MEM0RI4N_INDEX_ALLOW_REWIND=1` by hand. The strict rule was there because
+  the indexer did not fetch: a non-ancestor store could also mean that this
+  clone was only behind another machine, and rewinding then writes older
+  text over newer rows.
+- Chosen: the indexer fetches the one branch the remote-tracking ref
+  follows (`+refs/heads/<branch>:refs/remotes/<remote>/<branch>`, 60 s
+  timeout, no prompt), in the run under the lease and before the verdict,
+  and in `--check`. After a successful fetch this clone holds the upstream
+  tip, so "behind" is ruled out and the tip is authoritative: a stored
+  commit it does not contain was rewritten upstream, and the run follows
+  (incremental between the two commits, or a full pass when the stored
+  commit is not in this clone). The head read after the fetch is pinned
+  for the run.
+- Only the tracked branch decides. Another branch, a fork or a stale
+  unpruned ref that still contains the old commit would otherwise keep a
+  rewritten commit alive forever; asking "does any ref contain it" is the
+  personal rule (`own_unpushed`), not this one.
+- A failed or timed-out fetch keeps the old rule exactly (skip, never
+  rewind) and puts the fetch error into the reason, so an offline clone
+  stays as safe as before. A shallow clone cannot tell a rewrite from
+  cut-off history, so it never rewinds either.
+- The rewind reason (`upstream force push: ...`) differs from the personal
+  one (`... unpushed commit ...`), so a report shows which rule moved the
+  store. `HEAD`, local branches and the working tree are never fetched;
+  personal entries keep `own_unpushed` unchanged, and
+  `MEM0RI4N_INDEX_ALLOW_REWIND=1` stays the manual override.
+- The fetch helper with the timeout is shared with the push webhook.
+- Rejected: `git fetch --prune origin` (the webhook's form) in the indexer.
+  It fetches every branch and prunes other remote refs, for a decision
+  that needs one branch.
+
+## Budgeted self-indexing: partial runs, load gate, visible lag (0.29.0)
+
+- Problem: `MEM0RI4N_INDEX_SELF=small` refused a local run whose pre-pass
+  count was over `MEM0RI4N_INDEX_SELF_MAX_TEXTS`. On a server that is the
+  only writer, a refused slot never recovered without a client that can
+  embed, and nothing reported it. A self run on a small shared host (a few
+  CPU cores, about 6 to 10 s per text) must also never starve the other
+  services there.
+- Chosen: partial runs. The pre-pass counts pending texts per file (the
+  same `plan_file` as the run), sorts files by that count, ascending, ties
+  by path, and takes files while the total fits the budget; files with no
+  pending text always run. The rest is deferred and the marker is not
+  moved. This reuses two existing properties: rows whose key, input hash
+  and model match are kept without a vector, and rows are written per file
+  before the marker, which is the last write. So the next run diffs from
+  the same old marker, counts the written files as zero, and the backlog
+  shrinks run by run until a run fits and moves the marker as before. The
+  same holds after a rewind or a full pass: the marker stays at the old
+  commit, and the rewind or full pass is simply repeated.
+- Progress is guaranteed: when the first file with pending texts is over
+  the budget on its own, it is processed alone (logged with its count and
+  the budget). An `index-repos` entry that starts with the batch budget
+  spent (zero left) processes only free files, so one batch stays bounded;
+  the entries ahead of it reach `current` and stop using the budget.
+- A rename whose old path has no stored rows is skipped: a partial run
+  keeps the marker, so the next run sees the same rename again, and
+  re-applying it would drop the rows already at the new path. Without this
+  a backlog with a moved file never converged.
+- Load gate: `MEM0RI4N_INDEX_SELF_MAX_LOAD` compares the 1-minute load
+  average before the lease. A skip writes no rows and no marker; only the
+  progress record names it. Remote runs and the push webhook have no gate:
+  the client is not the loaded host, and a webhook run is already the
+  server's own decision.
+- Visible lag: one `meta` key per slot, `repo_index:<scope>:<repo>:progress`
+  (JSON), written after every local run (not under the lease, as a skip
+  happens before it). The server writes a `current` record when a remote
+  client sets the marker; client-side skips and errors of remote runs are
+  not recorded, because that would need another API call for little gain.
+  `--check` reads it through the existing state call and reports a partial
+  slot as `catching-up`, counted as stale for exit codes.
+- CPU limits are the container runtime's job: mem0ri4n cannot stop
+  llama-server from using every core. The reference compose file pins the
+  embedder with `cpuset`, matches its threads and lowers its CPU shares.
+- Rejected: a time budget (seconds per run). Text counts are what the
+  pre-pass already knows exactly; time per text varies with the host, so the
+  count is set per host instead.

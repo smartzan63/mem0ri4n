@@ -56,3 +56,26 @@ fn version_prints_the_version_without_creating_a_database() {
         "created a database for --version"
     );
 }
+
+#[test]
+fn index_repo_unknown_argument_fails_before_any_run() {
+    let (out, dir) = run_in_empty_dir(
+        "index-repo-unknown",
+        &["index-repo", "--repo", ".", "--scope", "s", "--check"],
+    );
+    assert!(!out.status.success(), "accepted --check: {}", text(&out));
+    assert!(
+        text(&out).contains("unknown argument \"--check\""),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        text(&out).contains("usage: mem0ri4n index-repo"),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        !dir.join("mem0ri4n.db").exists(),
+        "created a database for an unknown index-repo argument"
+    );
+}

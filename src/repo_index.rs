@@ -5,6 +5,7 @@
 //! and they live in `repo_sections`, never in `memories`. Cut, exclude and
 //! lease rules: docs/DECISIONS.md and docs/indexing.md.
 
+pub use crate::domain::IndexProgress;
 use crate::embedding::Embedder;
 use crate::storage::{FileMeta, LeaseOp, LeaseOutcome, RepoHash, RepoLease, RepoRow, Store};
 use anyhow::{bail, Context, Result};
@@ -546,7 +547,7 @@ async fn embed_all(
     Ok(out)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IndexConfig {
     pub repo_path: PathBuf,
     pub scope: String,
@@ -571,15 +572,20 @@ pub struct IndexConfig {
     /// The provider's document prefix text: part of the config
     /// fingerprint, so a changed prefix is seen by `--check`.
     pub doc_prefix: String,
-    /// Personal or team: a team source never rewinds over a commit
-    /// the store holds, even when the ref is local.
+    /// Personal or team: a team source on a local ref never rewinds over a
+    /// commit the store holds; on a remote-tracking ref it follows an
+    /// upstream force push after a successful fetch.
     pub kind: RepoKind,
+    /// `MEM0RI4N_INDEX_SELF_MAX_LOAD`: skip a local run while the 1-minute
+    /// load average is above this. None: no gate (remote runs, webhook).
+    pub max_load: Option<f64>,
 }
 
 /// What a repo list entry is (`repos.json` `kind`). Personal: one
 /// owner's live notes, indexed from `HEAD` of the default branch, so it may
 /// rewind over that owner's rewritten unpushed commits. Team: published
-/// text, indexed from `origin/main` by one writer, never rewound.
+/// text, indexed from `origin/main` by one writer; it rewinds only to
+/// follow a force push of the fetched upstream branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RepoKind {
     Personal,
@@ -630,7 +636,11 @@ pub fn config_fingerprint(cfg: &IndexConfig) -> String {
 pub enum SelfPolicy {
     /// No limit.
     All,
-    /// Refuse a run that would embed more than `max_texts` texts.
+    /// Embed at most `max_texts` texts per run: the files with the fewest
+    /// pending texts first, the rest deferred to the next run with the
+    /// marker kept (mode `partial`). The first file with pending texts is
+    /// processed even when it alone is over a nonzero budget, so every run
+    /// makes progress.
     Small { max_texts: usize },
     /// Refuse every run: this machine does not index its own db.
     Off,
@@ -696,6 +706,19 @@ pub struct IndexReport {
     pub excluded_dropped: Vec<String>,
     /// Texts counted by the self-indexing policy pre-pass (None = no limit).
     pub pending_checked: Option<usize>,
+    /// A `partial` run: texts still to embed after it, and the files it
+    /// left for the next run. The marker stays at `base`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_after: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_deferred: Option<usize>,
+    /// The 1-minute load average a local run read before the lease, when it
+    /// has a limit (`MEM0RI4N_INDEX_SELF_MAX_LOAD`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load: Option<f64>,
+    /// The slot's last recorded run (`--check`), see [`IndexProgress`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<IndexProgress>,
     /// Set when the run did nothing because another holder has the lease,
     /// e.g. "skipped: lease held by remote-1a2b (expires in 512s)".
     pub skipped: Option<String>,
@@ -704,11 +727,38 @@ pub struct IndexReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_kind: Option<String>,
     /// Set when the run moved the store off a commit that is not an
-    /// ancestor of `head` because it was this clone's own unpushed work
-    /// (see [`own_unpushed`]).
+    /// ancestor of `head`: the fetched upstream branch was force-pushed, or
+    /// it was this clone's own unpushed work (see [`base_verdict`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rewound: Option<String>,
+    /// The fetch of the source's upstream branch before the verdict (see
+    /// [`fetch_upstream`]). None only when the run ended before it (a held
+    /// lease).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<FetchReport>,
+    /// Why the run went on, rewound or was blocked: the verdict on the
+    /// stored commit, in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
     pub wall_ms: u128,
+}
+
+/// What the fetch before a run or a check did.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FetchReport {
+    /// `ok`, `failed` (detail: git's error or the timeout) or `skipped`
+    /// (detail: why this source is never fetched).
+    pub result: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The fetched ref, e.g. `origin/main`; None when skipped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    pub fetch_ms: u128,
+    /// The source head before the fetch (None: the ref did not resolve).
+    pub head_before: Option<String>,
+    /// The head the run or check pinned after the fetch.
+    pub head_after: Option<String>,
 }
 
 /// A separate type so `index-repos` reports `refused` rather than `failed`.
@@ -737,6 +787,8 @@ pub struct IndexState {
     pub model: Option<String>,
     /// None from an older store or writer; nothing is compared then.
     pub fingerprint: Option<String>,
+    /// The slot's last recorded run; None from an older server.
+    pub progress: Option<IndexProgress>,
 }
 
 /// Where a run reads stored hashes from and writes rows to. Every write
@@ -761,6 +813,12 @@ pub trait IndexStore: Send + Sync {
         fingerprint: Option<&str>,
         bump: bool,
     ) -> Result<()>;
+    /// Record what this run did (see [`IndexProgress`]). The server records
+    /// a remote run itself when it sets the marker, so the default does
+    /// nothing.
+    async fn record_progress(&self, _p: IndexProgress) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The local db, written directly (client and server on one machine).
@@ -809,6 +867,7 @@ impl IndexStore for LocalStore<'_> {
             lease,
             model: None,
             fingerprint: self.store.repo_fingerprint(&self.scope, &self.repo)?,
+            progress: self.store.repo_progress(&self.scope, &self.repo)?,
         })
     }
     async fn hashes(&self) -> Result<Vec<RepoHash>> {
@@ -858,6 +917,65 @@ impl IndexStore for LocalStore<'_> {
         }
         Ok(())
     }
+    async fn record_progress(&self, p: IndexProgress) -> Result<()> {
+        let prev = self.store.repo_progress(&self.scope, &self.repo)?;
+        let p = merge_progress(prev.as_ref(), p);
+        tracing::info!(repo = %self.repo, scope = %self.scope, outcome = %p.outcome, reason = ?p.reason, marker = ?p.marker, target = ?p.target, done = p.done, pending = ?p.pending, "repo index progress recorded");
+        self.store.set_repo_progress(&self.scope, &self.repo, &p)
+    }
+}
+
+/// The record to store after a run, given the one stored before it. A run
+/// that does not know the marker, target or pending count (a skip, a
+/// refusal, an error) keeps the earlier values; `done` adds up over the
+/// partial runs of one marker and starts again when the marker moves.
+pub(crate) fn merge_progress(
+    prev: Option<&IndexProgress>,
+    mut next: IndexProgress,
+) -> IndexProgress {
+    let Some(prev) = prev else {
+        return next;
+    };
+    if next.marker.is_none() {
+        next.marker.clone_from(&prev.marker);
+    }
+    if next.target.is_none() {
+        next.target.clone_from(&prev.target);
+    }
+    let same_marker = next.marker == prev.marker;
+    match next.outcome.as_str() {
+        "partial" if same_marker && prev.outcome == "partial" => next.done += prev.done,
+        "skipped" | "refused" | "error" if same_marker => {
+            next.done = prev.done;
+            if next.pending.is_none() {
+                next.pending = prev.pending;
+            }
+        }
+        _ => {}
+    }
+    next
+}
+
+/// The 1-minute load average from `/proc/loadavg`; None where there is no
+/// such file (macOS, Windows) or it cannot be read.
+pub fn read_load_average() -> Option<f64> {
+    std::fs::read_to_string("/proc/loadavg")
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Why a local run must skip under `MEM0RI4N_INDEX_SELF_MAX_LOAD`, or None.
+/// No limit, or no reading on this platform: no gate.
+pub fn load_gate(observed: Option<f64>, limit: Option<f64>) -> Option<String> {
+    match (observed, limit) {
+        (Some(load), Some(max)) if load > max => Some(format!(
+            "skipped: 1-minute load average {load:.2} is above MEM0RI4N_INDEX_SELF_MAX_LOAD {max:.2}"
+        )),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -895,10 +1013,9 @@ fn is_md(p: &str) -> bool {
 
 /// True when the stored commit `b` is unpushed work of this clone: no
 /// remote-tracking ref contains it. Only for a local source (the working
-/// tree, `HEAD`, a local branch): a ref under `refs/remotes/`, or a bare
-/// commit id, stays strict, because there a non-ancestor store means
-/// upstream was force-pushed or another machine is ahead, and a shared scope
-/// must never rewind on its own. `b` must exist in this clone (the caller
+/// tree, `HEAD`, a local branch): a ref under `refs/remotes/` follows
+/// upstream only after a successful fetch (see [`base_verdict`]), and a bare
+/// commit id stays strict. `b` must exist in this clone (the caller
 /// checked); a commit this clone lacks may be another machine's newer one.
 fn own_unpushed(repo: &Path, git_ref: Option<&str>, b: &str) -> bool {
     if let Some(r) = git_ref {
@@ -926,35 +1043,218 @@ fn own_unpushed(repo: &Path, git_ref: Option<&str>, b: &str) -> bool {
     }
 }
 
+/// How long the fetch before a run or a check may take. A hung remote then
+/// costs one bounded wait, and the run goes on under the no-fetch rule.
+const UPSTREAM_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
+
+/// Runs `git <args>` in `repo` with a wall timeout, no terminal prompt and
+/// stdin closed. Err carries git's stderr, or says the timeout fired. Shared
+/// by the fetch before an index run and the push webhook's fetch.
+pub(crate) fn git_with_timeout(
+    repo: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> std::result::Result<(), String> {
+    use std::io::Read;
+    let what = args.first().copied().unwrap_or("git");
+    let mut child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start git: {e}"))?;
+    // Read stderr on a thread, so a chatty git cannot fill the pipe and hang.
+    let mut stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut err = String::new();
+        if let Some(e) = stderr.as_mut() {
+            let _ = e.read_to_string(&mut err);
+        }
+        err
+    });
+    let t0 = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) if st.success() => return Ok(()),
+            Ok(Some(st)) => {
+                let err = reader.join().unwrap_or_default();
+                return Err(format!("git {what} exited {st}: {}", err.trim()));
+            }
+            // The reader thread is left behind: a helper git started may
+            // still hold the pipe open.
+            Ok(None) if t0.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("git {what} timed out after {timeout:?}"));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(e) => return Err(format!("git {what} wait failed: {e}")),
+        }
+    }
+}
+
+/// The remote and branch a source ref tracks, when it resolves to
+/// `refs/remotes/<remote>/<branch>`. Err says why the source is never
+/// fetched: the working tree, `HEAD`, a local branch, a commit id, or a
+/// remote ref that does not resolve here.
+fn upstream_of(
+    repo: &Path,
+    git_ref: Option<&str>,
+) -> std::result::Result<(String, String), String> {
+    let Some(r) = git_ref else {
+        return Err("the working tree is never fetched".into());
+    };
+    let full = git(repo, &["rev-parse", "--symbolic-full-name", r])
+        .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+        .unwrap_or_default();
+    let Some(rest) = full.strip_prefix("refs/remotes/") else {
+        return Err(if full.is_empty() {
+            format!("{r} is not a branch name (a commit id, or it does not resolve); never fetched")
+        } else {
+            format!("{r} is {full}, not a remote-tracking ref; never fetched")
+        });
+    };
+    let remotes = git(repo, &["remote"])
+        .map(|o| String::from_utf8_lossy(&o).to_string())
+        .unwrap_or_default();
+    // The longest matching remote name wins: a remote may contain a slash.
+    let found = remotes
+        .lines()
+        .filter_map(|rm| {
+            rest.strip_prefix(&format!("{rm}/"))
+                .map(|b| (rm.to_string(), b.to_string()))
+        })
+        .max_by_key(|(rm, _)| rm.len());
+    match found {
+        Some((_, b)) if b == "HEAD" => Err(format!("{full} is a symbolic ref; never fetched")),
+        Some(found) => Ok(found),
+        None => Err(format!("{full} names no configured remote; never fetched")),
+    }
+}
+
+/// Fetches exactly the branch the source tracks, so the verdict judges the
+/// upstream tip and not whatever this clone last fetched. Only a ref that
+/// resolves to `refs/remotes/<remote>/<branch>` is fetched; the working
+/// tree, `HEAD` and local branches report `skipped`. `head_after` is left
+/// for the caller, which pins the head it reads next.
+fn fetch_upstream(src: &Source<'_>) -> FetchReport {
+    let head_before = src.head().ok();
+    let t0 = std::time::Instant::now();
+    let (result, detail, upstream) = match upstream_of(src.repo, src.git_ref) {
+        Err(why) => ("skipped", Some(why), None),
+        Ok((remote, branch)) => {
+            let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+            let upstream = Some(format!("{remote}/{branch}"));
+            match git_with_timeout(
+                src.repo,
+                &["fetch", "--quiet", &remote, &refspec],
+                UPSTREAM_FETCH_TIMEOUT,
+            ) {
+                Ok(()) => ("ok", None, upstream),
+                Err(e) => ("failed", Some(e), upstream),
+            }
+        }
+    };
+    FetchReport {
+        result: result.into(),
+        detail,
+        upstream,
+        fetch_ms: t0.elapsed().as_millis(),
+        head_before,
+        head_after: None,
+    }
+}
+
 /// What the run may do about the stored commit `base`: one rule
 /// shared by the run and by `--check`, so a check never calls a repo stale
-/// that the run would then skip.
+/// that the run would then skip. Every variant carries the reason in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BaseVerdict {
     /// Nothing stored, the same commit, an ancestor, or rewind allowed.
-    Go,
-    /// Not an ancestor, but this clone's own rewritten unpushed commit
-    /// (personal sources only): the run goes on and says so.
+    Go(String),
+    /// Not an ancestor, but the store may move there: the fetched upstream
+    /// branch was force-pushed, or (personal sources) this clone's own
+    /// unpushed commit was rewritten. The run goes on and says so.
     Rewind(String),
     /// The store is at a commit this clone lacks, or one it cannot move
     /// from: the run skips (`behind`), the check reports `blocked`.
     Blocked(String),
 }
 
-fn base_verdict(repo: &Path, cfg: &IndexConfig, base: Option<&str>, head: &str) -> BaseVerdict {
-    let Some(b) = base else {
-        return BaseVerdict::Go;
-    };
-    if cfg.allow_rewind || b == head {
-        return BaseVerdict::Go;
+impl BaseVerdict {
+    fn reason(&self) -> &str {
+        match self {
+            Self::Go(w) | Self::Rewind(w) | Self::Blocked(w) => w,
+        }
     }
+}
+
+fn is_shallow(repo: &Path) -> bool {
+    git(repo, &["rev-parse", "--is-shallow-repository"])
+        .is_ok_and(|o| String::from_utf8_lossy(&o).trim() == "true")
+}
+
+/// After a successful fetch the fetched tip is authoritative: a stored
+/// commit it does not contain was force-pushed away upstream, whatever other
+/// branches, forks or stale refs still hold it. Without a successful fetch
+/// the store never moves back (except a personal clone's own unpushed work),
+/// because this clone may only be behind.
+fn base_verdict(
+    repo: &Path,
+    cfg: &IndexConfig,
+    base: Option<&str>,
+    head: &str,
+    fetch: &FetchReport,
+) -> BaseVerdict {
+    let Some(b) = base else {
+        return BaseVerdict::Go("nothing stored yet".into());
+    };
+    if b == head {
+        return BaseVerdict::Go(format!("store is at {head}, the source head"));
+    }
+    if cfg.allow_rewind {
+        return BaseVerdict::Go(format!(
+            "store is at {b}, source at {head}; MEM0RI4N_INDEX_ALLOW_REWIND=1 allows any move"
+        ));
+    }
+    let upstream = fetch.upstream.as_deref().unwrap_or("the upstream branch");
+    let fetched = fetch.result == "ok";
+    let fetch_note = match (fetch.result.as_str(), &fetch.detail) {
+        ("failed", Some(e)) => format!("; the fetch of {upstream} failed: {e}"),
+        _ => String::new(),
+    };
+    let shallow_block = |what: &str| {
+        BaseVerdict::Blocked(format!(
+            "store is at {b}, {what}; this clone is shallow, so it cannot tell whether {upstream} at {head} was force-pushed or the history is only cut off; no rewind (unshallow the clone)"
+        ))
+    };
     if git(repo, &["cat-file", "-e", &format!("{b}^{{commit}}")]).is_err() {
+        if fetched {
+            if is_shallow(repo) {
+                return shallow_block("which this clone does not have");
+            }
+            return BaseVerdict::Rewind(format!(
+                "upstream force push: {upstream} moved from {b} to {head}, and {b} is not in this clone; full pass, unchanged rows kept by hash"
+            ));
+        }
         return BaseVerdict::Blocked(format!(
-            "store is at {b}, which this clone does not have (fetch first)"
+            "store is at {b}, which this clone does not have (fetch first){fetch_note}"
         ));
     }
     if git(repo, &["merge-base", "--is-ancestor", b, head]).is_ok() {
-        return BaseVerdict::Go;
+        return BaseVerdict::Go(format!("store at {b} is an ancestor of {head}"));
+    }
+    if fetched {
+        if is_shallow(repo) {
+            return shallow_block("which is not an ancestor of the source head here");
+        }
+        return BaseVerdict::Rewind(format!(
+            "upstream force push: {upstream} moved from {b} to {head}, which does not contain {b}"
+        ));
     }
     if cfg.kind == RepoKind::Personal && own_unpushed(repo, cfg.git_ref.as_deref(), b) {
         return BaseVerdict::Rewind(format!(
@@ -962,7 +1262,7 @@ fn base_verdict(repo: &Path, cfg: &IndexConfig, base: Option<&str>, head: &str) 
         ));
     }
     BaseVerdict::Blocked(format!(
-        "store is at {b}, which is not an ancestor of {head} (this clone is behind or diverged)"
+        "store is at {b}, which is not an ancestor of {head} (this clone is behind or diverged){fetch_note}"
     ))
 }
 
@@ -1266,16 +1566,19 @@ pub async fn check_with(st: &dyn IndexStore, cfg: &IndexConfig) -> Result<IndexR
         repo: cfg.repo_path.as_path(),
         git_ref: cfg.git_ref.as_deref(),
     };
+    let mut fetch = fetch_upstream(&src);
     let state = st.state().await?;
     let head = src.head()?;
+    fetch.head_after = Some(head.clone());
+    let verdict = base_verdict(&cfg.repo_path, cfg, state.commit.as_deref(), &head, &fetch);
     let blocked = match &state.model {
         Some(m) if *m != cfg.model => Some(format!(
             "the store embeds with model '{m}' but this client's EMBEDDING_MODEL is '{}'",
             cfg.model
         )),
-        _ => match base_verdict(&cfg.repo_path, cfg, state.commit.as_deref(), &head) {
-            BaseVerdict::Blocked(why) => Some(why),
-            BaseVerdict::Go | BaseVerdict::Rewind(_) => None,
+        _ => match &verdict {
+            BaseVerdict::Blocked(why) => Some(why.clone()),
+            BaseVerdict::Go(_) | BaseVerdict::Rewind(_) => None,
         },
     };
     let dirty_here: Vec<String> = src
@@ -1292,18 +1595,29 @@ pub async fn check_with(st: &dyn IndexStore, cfg: &IndexConfig) -> Result<IndexR
         && dirty_here.is_empty()
         && state.dirty.is_empty()
         && !fp_changed;
+    // A stale slot with texts pending at the marker it still holds is being
+    // caught up by budgeted runs: it reads `catching-up`, also after a
+    // skip or an error between two partial runs.
+    let catching_up = state
+        .progress
+        .as_ref()
+        .is_some_and(|p| p.marker == state.commit && p.pending.is_some_and(|n| n > 0));
     let mode = match (&blocked, current) {
         (Some(_), _) => "blocked",
         (None, true) => "current",
+        (None, false) if catching_up => "catching-up",
         (None, false) => "stale",
     };
-    tracing::info!(repo = %cfg.name, scope = %cfg.scope, store = %st.describe(), stored = ?state.commit, %head, dirty_here = ?dirty_here, stored_dirty = ?state.dirty, stored_fingerprint = ?state.fingerprint, %fingerprint, blocked = ?blocked, %mode, "repo index check");
+    tracing::info!(repo = %cfg.name, scope = %cfg.scope, store = %st.describe(), stored = ?state.commit, %head, dirty_here = ?dirty_here, stored_dirty = ?state.dirty, stored_fingerprint = ?state.fingerprint, %fingerprint, fetch_result = %fetch.result, fetch_detail = ?fetch.detail, upstream = ?fetch.upstream, fetch_ms = fetch.fetch_ms, head_before = ?fetch.head_before, head_after = ?fetch.head_after, verdict = %verdict.reason(), blocked = ?blocked, progress = ?state.progress, %mode, "repo index check");
     Ok(IndexReport {
         mode: mode.into(),
         skip_kind: blocked.is_some().then(|| "blocked".to_string()),
         skipped: blocked,
         base: state.commit,
         head,
+        verdict: Some(verdict.reason().to_string()),
+        fetch: Some(fetch),
+        progress: state.progress,
         wall_ms: t0.elapsed().as_millis(),
         ..Default::default()
     })
@@ -1324,6 +1638,74 @@ pub async fn index_with(
         cfg.scope
     );
     anyhow::ensure!(!cfg.name.is_empty(), "repo name must not be empty");
+    let result = run_leased(st, embedder, cfg, t0).await;
+    let progress = match &result {
+        Ok(r) => IndexProgress {
+            outcome: match r.mode.as_str() {
+                "partial" | "skipped" => r.mode.clone(),
+                _ => "current".into(),
+            },
+            reason: r.skipped.clone(),
+            marker: match r.mode.as_str() {
+                "partial" => r.base.clone(),
+                "skipped" => None,
+                _ => Some(r.head.clone()),
+            },
+            target: Some(r.head.clone()).filter(|h| !h.is_empty()),
+            done: r.embedded,
+            pending: match r.mode.as_str() {
+                "partial" => r.pending_after,
+                "skipped" => None,
+                _ => Some(0),
+            },
+            ..Default::default()
+        },
+        Err(e) => IndexProgress {
+            outcome: if e.downcast_ref::<PolicyRefused>().is_some() {
+                "refused".into()
+            } else {
+                "error".into()
+            },
+            reason: Some(format!("{e:#}")),
+            ..Default::default()
+        },
+    };
+    let progress = IndexProgress {
+        time_ms: crate::storage::now_ms(),
+        by: "local".into(),
+        ..progress
+    };
+    if let Err(e) = st.record_progress(progress).await {
+        tracing::warn!(repo = %cfg.name, scope = %cfg.scope, error = %format!("{e:#}"), "recording the repo index progress failed");
+    }
+    result
+}
+
+/// The load gate, then the lease, then the run.
+async fn run_leased(
+    st: &dyn IndexStore,
+    embedder: &Embedder,
+    cfg: &IndexConfig,
+    t0: std::time::Instant,
+) -> Result<IndexReport> {
+    if cfg.max_load.is_some() {
+        let observed = read_load_average();
+        tracing::info!(repo = %cfg.name, scope = %cfg.scope, load_1m = ?observed, max_load = ?cfg.max_load, "repo index load check");
+        if observed.is_none() {
+            tracing::warn!(repo = %cfg.name, max_load = ?cfg.max_load, "no /proc/loadavg on this platform: MEM0RI4N_INDEX_SELF_MAX_LOAD is not applied");
+        }
+        if let Some(msg) = load_gate(observed, cfg.max_load) {
+            tracing::warn!(repo = %cfg.name, scope = %cfg.scope, load_1m = ?observed, max_load = ?cfg.max_load, "repo index run skipped: host load above the limit");
+            return Ok(IndexReport {
+                mode: "skipped".into(),
+                skipped: Some(msg),
+                skip_kind: Some("load".into()),
+                load: observed,
+                wall_ms: t0.elapsed().as_millis(),
+                ..Default::default()
+            });
+        }
+    }
     match st.lease(LeaseOp::Acquire).await? {
         LeaseOutcome::Busy(l) => {
             let left = l.expires_at_ms.saturating_sub(crate::storage::now_ms()) / 1000;
@@ -1361,6 +1743,9 @@ async fn run_locked(
         git_ref: cfg.git_ref.as_deref(),
     };
 
+    // Under the lease and before the marker is read: the verdict below
+    // judges the upstream tip, and the head read next is pinned for the run.
+    let mut fetch = fetch_upstream(&src);
     let state = st.state().await?;
     if let Some(m) = &state.model {
         anyhow::ensure!(
@@ -1371,6 +1756,8 @@ async fn run_locked(
         );
     }
     let head = src.head()?;
+    fetch.head_after = Some(head.clone());
+    tracing::info!(repo = %cfg.name, scope = %cfg.scope, fetch_result = %fetch.result, fetch_detail = ?fetch.detail, upstream = ?fetch.upstream, fetch_ms = fetch.fetch_ms, head_before = ?fetch.head_before, head_after = ?fetch.head_after, "repo index fetch");
     let excluded = |p: &str| is_excluded(&cfg.excludes, p);
     let mut tracked = src.tracked(&head)?;
     tracked.retain(|p, _| !excluded(p));
@@ -1394,31 +1781,36 @@ async fn run_locked(
         .fingerprint
         .as_deref()
         .is_some_and(|f| f != fingerprint);
-    // Never move the store backwards. Another machine may have indexed a
-    // newer commit than this clone has (not fetched yet, or a clone that is
-    // behind): a full pass here would write older text over newer rows and
+    // Never move the store backwards on a guess. Without a successful
+    // fetch, another machine may have indexed a newer commit than this clone
+    // has: a full pass here would write older text over newer rows and
     // rewind the marker. Skip instead; the next trigger on an up-to-date
-    // clone catches up. MEM0RI4N_INDEX_ALLOW_REWIND=1 overrides, for a
-    // deliberate history rewrite.
+    // clone catches up. After a successful fetch the upstream tip decides,
+    // so a force push is followed. MEM0RI4N_INDEX_ALLOW_REWIND=1 overrides,
+    // for a deliberate history rewrite.
+    let verdict = base_verdict(repo, cfg, base.as_deref(), &head, &fetch);
     let mut rewound: Option<String> = None;
-    match base_verdict(repo, cfg, base.as_deref(), &head) {
-        BaseVerdict::Go => {}
+    match &verdict {
+        BaseVerdict::Go(_) => {}
         BaseVerdict::Rewind(why) => {
-            // This clone's own unpushed commit, rewritten by an amend or a
-            // rebase: nobody else can have indexed past it, so the run goes
-            // on (an incremental diff between the two commits).
-            tracing::info!(repo = %cfg.name, scope = %cfg.scope, base = ?base, %head, "repo index rewinds over a rewritten unpushed commit");
-            rewound = Some(why);
+            // The fetched upstream was force-pushed, or this clone's own
+            // unpushed commit was rewritten: the run goes on (an incremental
+            // diff between the two commits, or a full pass when the stored
+            // one is not here).
+            tracing::info!(repo = %cfg.name, scope = %cfg.scope, base = ?base, %head, reason = %why, "repo index rewinds");
+            rewound = Some(why.clone());
         }
         BaseVerdict::Blocked(why) => {
             let msg = format!("skipped: {why}; MEM0RI4N_INDEX_ALLOW_REWIND=1 overrides");
-            tracing::warn!(repo = %cfg.name, scope = %cfg.scope, store = %st.describe(), base = ?base, %head, kind = cfg.kind.as_str(), "repo index run skipped: store ahead of this clone");
+            tracing::warn!(repo = %cfg.name, scope = %cfg.scope, store = %st.describe(), base = ?base, %head, kind = cfg.kind.as_str(), reason = %why, fetch_result = %fetch.result, fetch_detail = ?fetch.detail, upstream = ?fetch.upstream, fetch_ms = fetch.fetch_ms, head_before = ?fetch.head_before, head_after = ?fetch.head_after, "repo index run skipped: the store cannot move to this head");
             return Ok(IndexReport {
                 mode: "skipped".into(),
                 skipped: Some(msg),
                 skip_kind: Some("behind".into()),
                 base: base.clone(),
                 head: head.clone(),
+                verdict: Some(why.clone()),
+                fetch: Some(fetch),
                 wall_ms: t0.elapsed().as_millis(),
                 ..Default::default()
             });
@@ -1428,6 +1820,8 @@ async fn run_locked(
         base: base.clone(),
         head: head.clone(),
         rewound,
+        verdict: Some(verdict.reason().to_string()),
+        fetch: Some(fetch),
         ..Default::default()
     };
 
@@ -1493,53 +1887,91 @@ async fn run_locked(
         source = %cfg.git_ref.as_deref().unwrap_or("working tree"), mode = %report.mode,
         base = ?report.base, %head, tracked = tracked.len(), stored_paths = stored.len(),
         changes = ?report.changes, excludes = ?cfg.excludes, excluded_stored = ?excluded_stored,
-        policy = ?cfg.policy, "repo index run start"
+        policy = ?cfg.policy, fetch_result = %report.fetch.as_ref().map_or("", |f| f.result.as_str()),
+        fetch_detail = ?report.fetch.as_ref().and_then(|f| f.detail.as_deref()),
+        upstream = ?report.fetch.as_ref().and_then(|f| f.upstream.as_deref()),
+        fetch_ms = report.fetch.as_ref().map_or(0, |f| f.fetch_ms),
+        head_before = ?report.fetch.as_ref().and_then(|f| f.head_before.as_deref()),
+        verdict = ?report.verdict, rewound = ?report.rewound, "repo index run start"
     );
     let contents = src.read_all(&tracked, &candidates)?;
+
+    // A rename whose old path holds no rows was applied already: by an
+    // earlier partial run that kept the marker, or by a run that saw the
+    // move uncommitted. Applying it again would drop the rows written at
+    // the new path; it is checked as a plain path instead.
+    renames.retain(|(old, new)| {
+        let applied = !stored.contains_key(old);
+        if applied {
+            tracing::info!(repo = %cfg.name, from = %old, to = %new, rows_at_new = stored.get(new).map_or(0, HashMap::len), "rename already applied: nothing stored at the old path");
+        }
+        !applied
+    });
 
     // Policy pre-pass: count what this run would embed, before ANY write
     // (renames, drops, rows, meta). A rename target is compared against the
     // rows still stored under its old path, so a pure move counts zero.
+    let mut deferred: BTreeSet<String> = BTreeSet::new();
     if cfg.policy != SelfPolicy::All {
         let old_of: HashMap<&str, &str> = renames
             .iter()
             .map(|(o, n)| (n.as_str(), o.as_str()))
             .collect();
-        let mut pending = 0usize;
+        let mut per_file: Vec<(usize, &String)> = Vec::new();
         for path in &candidates {
             let Some(content) = contents.get(path) else {
                 continue;
             };
             let lookup = old_of.get(path.as_str()).copied().unwrap_or(path);
-            pending += plan_file(&stored, &cfg.model, path, lookup, content, budget)
+            let n = plan_file(&stored, &cfg.model, path, lookup, content, budget)
                 .keep
                 .iter()
                 .filter(|k| !**k)
                 .count();
+            per_file.push((n, path));
         }
+        let pending: usize = per_file.iter().map(|(n, _)| n).sum();
         report.pending_checked = Some(pending);
-        let (refuse, limit, hint) = match cfg.policy {
-            SelfPolicy::Off => (
-                true,
-                "off".to_string(),
-                "MEM0RI4N_INDEX_SELF=off: this machine does not index its own db. Run \
-                 `index-repo --remote` from a machine that can embed, or set MEM0RI4N_INDEX_SELF=small|all",
-            ),
-            SelfPolicy::Small { max_texts } => (
-                pending > max_texts,
-                max_texts.to_string(),
-                "MEM0RI4N_INDEX_SELF=small: run `index-repo --remote` from a machine that can embed, \
-                 raise MEM0RI4N_INDEX_SELF_MAX_TEXTS, or pass --allow-slow",
-            ),
+        match cfg.policy {
+            SelfPolicy::Off => {
+                let hint = "MEM0RI4N_INDEX_SELF=off: this machine does not index its own db. Run \
+                     `index-repo --remote` from a machine that can embed, or set MEM0RI4N_INDEX_SELF=small|all";
+                tracing::error!(repo = %cfg.name, pending, limit = "off", hint, "refusing the repo index run");
+                return Err(PolicyRefused(format!(
+                    "refusing to index {pending} texts here (limit off). {hint}. Nothing was written."
+                ))
+                .into());
+            }
+            SelfPolicy::Small { max_texts } => {
+                // Fewest pending texts first (ties by path): the budget
+                // covers as many files as it can. Ascending, so the first
+                // file that does not fit ends the selection.
+                per_file.sort_unstable();
+                let mut taken = 0usize;
+                let mut over: Option<(usize, String)> = None;
+                for (n, path) in &per_file {
+                    if *n == 0 || (deferred.is_empty() && taken + n <= max_texts) {
+                        taken += n;
+                    } else if taken == 0 && max_texts > 0 && deferred.is_empty() {
+                        // Alone over the budget: processed anyway, so the
+                        // backlog shrinks every run. A zero budget (a batch
+                        // that spent it) processes only free files.
+                        taken += n;
+                        over = Some((*n, (*path).clone()));
+                    } else {
+                        deferred.insert((*path).clone());
+                    }
+                }
+                let pending_after = pending - taken;
+                if let Some((n, path)) = &over {
+                    tracing::warn!(repo = %cfg.name, %path, file_pending = n, max_texts, "one file is over the self-indexing budget on its own; processing it alone so the backlog shrinks");
+                }
+                tracing::info!(repo = %cfg.name, pending, max_texts, this_run = taken, pending_after, files = per_file.len(), files_deferred = deferred.len(), deferred = ?deferred, "self-indexing policy count");
+                if !deferred.is_empty() {
+                    report.pending_after = Some(pending_after);
+                }
+            }
             SelfPolicy::All => unreachable!("checked above"),
-        };
-        tracing::info!(repo = %cfg.name, pending, %limit, "self-indexing policy count");
-        if refuse {
-            tracing::error!(repo = %cfg.name, pending, %limit, hint, "refusing the repo index run");
-            return Err(PolicyRefused(format!(
-                "refusing to index {pending} texts here (limit {limit}). {hint}. Nothing was written."
-            ))
-            .into());
         }
     }
 
@@ -1574,7 +2006,7 @@ async fn run_locked(
 
     let mut wave: Vec<FilePlan> = Vec::new();
     let mut pending = 0usize;
-    for path in &candidates {
+    for path in candidates.iter().filter(|p| !deferred.contains(*p)) {
         let Some(content) = contents.get(path) else {
             let gone = st.delete_file(path).await?;
             if gone > 0 {
@@ -1594,6 +2026,23 @@ async fn run_locked(
         }
     }
     changed_rows |= flush(st, embedder, cfg, &mut wave, &mut report).await?;
+
+    if !deferred.is_empty() {
+        // Rows are written per file; the marker stays at `base`, so the
+        // next run diffs from it again and finds the written files kept.
+        report.mode = "partial".into();
+        report.files_deferred = Some(deferred.len());
+        report.wall_ms = t0.elapsed().as_millis();
+        tracing::info!(
+            repo = %cfg.name, scope = %cfg.scope, marker_kept = ?report.base, target = %report.head,
+            embedded = report.embedded, pending_after = ?report.pending_after,
+            files_done = report.files_processed, files_deferred = deferred.len(),
+            deferred = ?deferred, generation_bumped = changed_rows,
+            wall_ms = u64::try_from(report.wall_ms).unwrap_or(u64::MAX),
+            "repo index run partial: marker kept, the rest waits for the next run"
+        );
+        return Ok(report);
+    }
 
     let dirty: Vec<String> = src
         .dirty()?
@@ -1887,6 +2336,7 @@ pub(crate) mod test_support {
             git_ref: None,
             doc_prefix: "search_document: ".to_string(),
             kind: RepoKind::Personal,
+            max_load: None,
         }
     }
 }
@@ -2151,31 +2601,319 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_remote_tracking_ref_never_rewinds_after_a_force_push() {
+    /// A second clone of `bare`, on `main`, as another machine would have:
+    /// `--no-local` copies only reachable objects, so a commit force-pushed
+    /// away before the clone is not in it.
+    fn clone_of(bare: &Path, tag: &str) -> PathBuf {
+        let dst =
+            std::env::temp_dir().join(format!("mem0ri4n-clone-{tag}-{}", uuid::Uuid::new_v4()));
+        git_in(
+            bare,
+            &[
+                "clone",
+                "-q",
+                "--no-local",
+                "-b",
+                "main",
+                bare.to_str().unwrap(),
+                dst.to_str().unwrap(),
+            ],
+        );
+        dst
+    }
+
+    /// `dir` with commit X (`a.md` = "pushed") on `origin/main`, indexed
+    /// from `origin/main`; returns (bare, store, embedder, texts, cfg).
+    fn indexed_remote_ref(
+        tag: &str,
+        extra: &[(&str, &str)],
+    ) -> (
+        PathBuf,
+        PathBuf,
+        Store,
+        Embedder,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        IndexConfig,
+    ) {
         let s = |w: &str| para(&format!("{w}-word"), 60);
-        let dir = git_repo("force", &[("a.md", &format!("# A\n\n{}\n", s("base")))]);
+        let mut files = vec![("a.md".to_string(), format!("# A\n\n{}\n", s("base")))];
+        files.extend(
+            extra
+                .iter()
+                .map(|(p, c)| ((*p).to_string(), (*c).to_string())),
+        );
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let dir = git_repo(tag, &refs);
         let bare = with_remote(&dir);
         write(&dir, "a.md", &format!("# A\n\n{}\n", s("pushed")));
         git_in(&dir, &["commit", "-q", "-am", "x"]);
         git_in(&dir, &["push", "-q", "origin", "HEAD:main"]);
+        git_in(&dir, &["fetch", "-q", "origin"]);
         let store = Store::open(":memory:").unwrap();
         let (embedder, texts) = recording(EMBED_BUDGET_CHARS, None);
         let mut cfg = cfg(&dir, H, "fixture");
         cfg.git_ref = Some("origin/main".into());
+        cfg.kind = RepoKind::Team;
+        (dir, bare, store, embedder, texts, cfg)
+    }
+
+    /// Another machine amends the tip of `main` and force-pushes it.
+    fn force_push_rewrite(bare: &Path, tag: &str, word: &str) -> PathBuf {
+        let up = clone_of(bare, tag);
+        write(
+            &up,
+            "a.md",
+            &format!("# A\n\n{}\n", para(&format!("{word}-word"), 60)),
+        );
+        git_in(&up, &["commit", "-q", "--amend", "-am", "x2"]);
+        git_in(&up, &["push", "-q", "-f", "origin", "HEAD:main"]);
+        up
+    }
+
+    fn texts_of(store: &Store, path: &str) -> String {
+        rows_of(store, path)
+            .iter()
+            .map(|r| r.content.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn a_remote_tracking_ref_follows_an_upstream_force_push() {
+        let (dir, bare, store, embedder, _texts, mut cfg) = indexed_remote_ref("force", &[]);
+        // Personal kind on a remote ref, as the test this one replaced: the
+        // fetch rule applies to every kind; the other tests use team.
+        cfg.kind = RepoKind::Personal;
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        let old = r.head.clone();
+        // Another machine rewrites main; this clone has NOT fetched.
+        force_push_rewrite(&bare, "force-up", "rewritten");
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        let f = r.fetch.clone().unwrap();
+        assert_eq!(f.result, "ok", "{r:?}");
+        assert_eq!(f.head_before.as_deref(), Some(old.as_str()), "{r:?}");
+        assert_ne!(f.head_after.as_deref(), Some(old.as_str()), "{r:?}");
+        assert_eq!(r.mode, "incremental", "{r:?}");
+        let why = r.rewound.as_deref().unwrap();
+        assert!(why.contains("force push"), "{r:?}");
+        assert!(!why.contains("unpushed"), "{r:?}");
+        assert!(why.contains(&old) && why.contains(&r.head), "{r:?}");
+        let text = texts_of(&store, "a.md");
+        assert!(text.contains("rewritten-word"), "{text}");
+        assert!(!text.contains("pushed-word"), "{text}");
+        // The marker now names the new tip, so the next run is a no-op.
+        let local = LocalStore::new(&store, H, "fixture");
+        assert_eq!(check_with(&local, &cfg).await.unwrap().mode, "current");
+        let _ = dir;
+    }
+
+    #[tokio::test]
+    async fn a_stored_commit_this_clone_never_had_rewinds_with_a_full_pass() {
+        let keep = format!("# B\n\n{}\n", para("keep-word", 60));
+        let (_dir, bare, store, embedder, texts, cfg) =
+            indexed_remote_ref("force-missing", &[("b.md", &keep)]);
         index_repo(&store, &embedder, &cfg).await.unwrap();
-        // Upstream rewrites main; this clone still has the old tip locally
-        // (reflog) but no remote ref contains it any more.
-        write(&dir, "a.md", &format!("# A\n\n{}\n", s("rewritten")));
-        git_in(&dir, &["commit", "-q", "--amend", "-am", "x2"]);
-        git_in(&dir, &["push", "-q", "-f", "origin", "HEAD:main"]);
-        git_in(&dir, &["fetch", "-q", "origin"]);
-        let _ = bare;
+        force_push_rewrite(&bare, "force-missing-up", "rewritten");
+        // A fresh clone of the rewritten origin: it never had the stored
+        // commit.
+        let fresh = clone_of(&bare, "force-missing-fresh");
+        let mut cfg = cfg.clone();
+        cfg.repo_path = fresh;
+        texts.lock().unwrap().clear();
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(r.mode, "full", "{r:?}");
+        let why = r.rewound.as_deref().unwrap();
+        assert!(
+            why.contains("force push") && why.contains("not in this clone"),
+            "{r:?}"
+        );
+        let embedded = texts.lock().unwrap().clone();
+        assert!(
+            embedded.iter().any(|t| t.contains("rewritten-word")),
+            "{embedded:?}"
+        );
+        assert!(
+            !embedded.iter().any(|t| t.contains("keep-word")),
+            "unchanged sections are kept by hash: {embedded:?}"
+        );
+        assert!(texts_of(&store, "a.md").contains("rewritten-word"));
+        assert!(texts_of(&store, "b.md").contains("keep-word"));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_origin_keeps_the_old_rule_and_says_why() {
+        let (dir, bare, store, embedder, texts, cfg) = indexed_remote_ref("force-offline", &[]);
+        index_repo(&store, &embedder, &cfg).await.unwrap();
+        // Another machine force-pushes and indexes its rewritten tip.
+        let up = force_push_rewrite(&bare, "force-offline-up", "rewritten");
+        let mut up_cfg = cfg.clone();
+        up_cfg.repo_path = up;
+        index_repo(&store, &embedder, &up_cfg).await.unwrap();
+        let before = texts_of(&store, "a.md");
+        // This clone cannot reach origin any more.
+        let gone = std::env::temp_dir().join(format!("mem0ri4n-gone-{}", uuid::Uuid::new_v4()));
+        git_in(
+            &dir,
+            &["remote", "set-url", "origin", gone.to_str().unwrap()],
+        );
         texts.lock().unwrap().clear();
         let r = index_repo(&store, &embedder, &cfg).await.unwrap();
         assert_eq!(r.mode, "skipped", "{r:?}");
-        assert_eq!(r.skip_kind.as_deref(), Some("behind"));
+        assert_eq!(r.skip_kind.as_deref(), Some("behind"), "{r:?}");
+        assert_eq!(r.fetch.as_ref().unwrap().result, "failed", "{r:?}");
+        let why = r.skipped.as_deref().unwrap();
+        assert!(why.contains("fetch") && why.contains("failed"), "{r:?}");
+        assert!(r.rewound.is_none(), "{r:?}");
         assert!(texts.lock().unwrap().is_empty(), "nothing embedded");
+        assert_eq!(texts_of(&store, "a.md"), before, "store unchanged");
+        let local = LocalStore::new(&store, H, "fixture");
+        let c = check_with(&local, &cfg).await.unwrap();
+        assert_eq!(c.mode, "blocked", "{c:?}");
+        assert!(c.skipped.as_deref().unwrap().contains("fetch"), "{c:?}");
+    }
+
+    #[tokio::test]
+    async fn a_fetched_rewrite_does_not_rewind_when_the_next_fetch_fails() {
+        let (dir, bare, store, embedder, texts, cfg) = indexed_remote_ref("force-stale", &[]);
+        index_repo(&store, &embedder, &cfg).await.unwrap();
+        let before = texts_of(&store, "a.md");
+        // This clone still has the indexed commit and has already fetched
+        // the rewritten tip; only the failed fetch stands in the way.
+        force_push_rewrite(&bare, "force-stale-up", "rewritten");
+        git_in(&dir, &["fetch", "-q", "origin"]);
+        let gone = std::env::temp_dir().join(format!("mem0ri4n-gone-{}", uuid::Uuid::new_v4()));
+        git_in(
+            &dir,
+            &["remote", "set-url", "origin", gone.to_str().unwrap()],
+        );
+        texts.lock().unwrap().clear();
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(r.skip_kind.as_deref(), Some("behind"), "{r:?}");
+        let why = r.skipped.as_deref().unwrap();
+        assert!(why.contains("not an ancestor"), "{r:?}");
+        assert!(why.contains("fetch") && why.contains("failed"), "{r:?}");
+        assert!(r.rewound.is_none(), "{r:?}");
+        assert!(texts.lock().unwrap().is_empty(), "nothing embedded");
+        assert_eq!(texts_of(&store, "a.md"), before, "store unchanged");
+        let local = LocalStore::new(&store, H, "fixture");
+        assert_eq!(check_with(&local, &cfg).await.unwrap().mode, "blocked");
+    }
+
+    #[tokio::test]
+    async fn another_branch_holding_the_old_tip_does_not_stop_the_rewind() {
+        let (dir, bare, store, embedder, _texts, cfg) = indexed_remote_ref("force-keep", &[]);
+        index_repo(&store, &embedder, &cfg).await.unwrap();
+        // The old tip stays on origin as another branch, fetched here.
+        git_in(&dir, &["push", "-q", "origin", "HEAD:keep"]);
+        git_in(&dir, &["fetch", "-q", "origin"]);
+        force_push_rewrite(&bare, "force-keep-up", "rewritten");
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(r.mode, "incremental", "{r:?}");
+        assert!(
+            r.rewound.as_deref().unwrap().contains("force push"),
+            "{r:?}"
+        );
+        assert!(texts_of(&store, "a.md").contains("rewritten-word"));
+    }
+
+    #[tokio::test]
+    async fn an_upstream_reset_to_the_parent_drops_the_reverted_rows() {
+        let (dir, bare, store, embedder, _texts, cfg) = indexed_remote_ref("force-reset", &[]);
+        let c = format!("# C\n\n{}\n", para("dropped-word", 60));
+        write(&dir, "c.md", &c);
+        git_in(&dir, &["add", "c.md"]);
+        git_in(&dir, &["commit", "-q", "-m", "add c"]);
+        git_in(&dir, &["push", "-q", "origin", "HEAD:main"]);
+        git_in(&dir, &["fetch", "-q", "origin"]);
+        index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert!(!rows_of(&store, "c.md").is_empty());
+        let up = clone_of(&bare, "force-reset-up");
+        git_in(&up, &["reset", "-q", "--hard", "HEAD~1"]);
+        git_in(&up, &["push", "-q", "-f", "origin", "HEAD:main"]);
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert!(
+            r.rewound.as_deref().unwrap().contains("force push"),
+            "{r:?}"
+        );
+        assert!(rows_of(&store, "c.md").is_empty(), "{r:?}");
+        assert!(texts_of(&store, "a.md").contains("pushed-word"));
+    }
+
+    #[tokio::test]
+    async fn check_fetches_and_reports_stale_after_an_upstream_force_push() {
+        let (_dir, bare, store, embedder, _texts, cfg) = indexed_remote_ref("force-check", &[]);
+        index_repo(&store, &embedder, &cfg).await.unwrap();
+        force_push_rewrite(&bare, "force-check-up", "rewritten");
+        let local = LocalStore::new(&store, H, "fixture");
+        let c = check_with(&local, &cfg).await.unwrap();
+        assert_eq!(c.mode, "stale", "{c:?}");
+        assert_eq!(c.fetch.as_ref().unwrap().result, "ok", "{c:?}");
+        assert!(
+            c.verdict.as_deref().unwrap().contains("force push"),
+            "{c:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_shallow_clone_does_not_rewind_when_ancestry_is_unknown() {
+        let (_dir, bare, store, embedder, texts, cfg) = indexed_remote_ref("force-shallow", &[]);
+        index_repo(&store, &embedder, &cfg).await.unwrap();
+        force_push_rewrite(&bare, "force-shallow-up", "rewritten");
+        let shallow =
+            std::env::temp_dir().join(format!("mem0ri4n-shallow-{}", uuid::Uuid::new_v4()));
+        git_in(
+            &bare,
+            &[
+                "clone",
+                "-q",
+                "--depth",
+                "1",
+                "-b",
+                "main",
+                &format!("file://{}", bare.display()),
+                shallow.to_str().unwrap(),
+            ],
+        );
+        let mut cfg = cfg.clone();
+        cfg.repo_path = shallow;
+        texts.lock().unwrap().clear();
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(r.skip_kind.as_deref(), Some("behind"), "{r:?}");
+        assert!(r.skipped.as_deref().unwrap().contains("shallow"), "{r:?}");
+        assert!(texts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_personal_head_entry_never_fetches() {
+        let s = |w: &str| para(&format!("{w}-word"), 60);
+        let dir = git_repo(
+            "head-nofetch",
+            &[("a.md", &format!("# A\n\n{}\n", s("base")))],
+        );
+        with_remote(&dir);
+        let gone = std::env::temp_dir().join(format!("mem0ri4n-gone-{}", uuid::Uuid::new_v4()));
+        git_in(
+            &dir,
+            &["remote", "set-url", "origin", gone.to_str().unwrap()],
+        );
+        let store = Store::open(":memory:").unwrap();
+        let (embedder, _texts) = recording(EMBED_BUDGET_CHARS, None);
+        let mut cfg = cfg(&dir, H, "fixture");
+        cfg.git_ref = Some("HEAD".into());
+        index_repo(&store, &embedder, &cfg).await.unwrap();
+        write(&dir, "a.md", &format!("# A\n\n{}\n", s("next")));
+        git_in(&dir, &["commit", "-q", "-am", "next"]);
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(r.mode, "incremental", "{r:?}");
+        assert_eq!(r.fetch.as_ref().unwrap().result, "skipped", "{r:?}");
+        assert!(texts_of(&store, "a.md").contains("next-word"));
+        let local = LocalStore::new(&store, H, "fixture");
+        let c = check_with(&local, &cfg).await.unwrap();
+        assert_eq!(c.mode, "current", "{c:?}");
+        assert_eq!(c.fetch.as_ref().unwrap().result, "skipped", "{c:?}");
     }
 
     #[tokio::test]
@@ -2687,7 +3425,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn self_policy_refuses_before_any_write_and_allows_moves() {
+    async fn self_policy_off_refuses_and_small_defers_instead_of_refusing() {
         let s = |w: &str| para(&format!("{w}-word"), 60);
         let a = format!(
             "# A\n\n{}\n\n## One\n\n{}\n\n## Two\n\n{}\n",
@@ -2723,18 +3461,27 @@ mod tests {
             "lease released on refusal"
         );
 
-        // small: 3 texts (2 sections, 1 described file row) > limit 2,
-        // refused before any write.
-        cfg.policy = SelfPolicy::Small { max_texts: 2 };
-        let err = index_repo(&store, &embedder, &cfg).await.unwrap_err();
-        assert!(format!("{err:#}").contains("--allow-slow"), "{err:#}");
-        assert!(store.repo_all().unwrap().is_empty());
+        let p = store.repo_progress(H, "fixture").unwrap().unwrap();
+        assert_eq!(p.outcome, "refused", "{p:?}");
 
-        // small within the limit runs and reports the count.
-        cfg.policy = SelfPolicy::Small { max_texts: 4 };
+        // small: the one file holds 3 texts, over the limit 2 on its own.
+        // It is processed anyway (progress every run), and as nothing is
+        // left the marker moves.
+        cfg.policy = SelfPolicy::Small { max_texts: 2 };
         let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(r.mode, "full", "{r:?}");
         assert_eq!(r.pending_checked, Some(3));
         assert_eq!(r.embedded, 3);
+        assert_eq!(
+            store.meta_get(&commit_key).unwrap().as_deref(),
+            Some(r.head.as_str())
+        );
+        let p = store.repo_progress(H, "fixture").unwrap().unwrap();
+        assert_eq!(
+            (p.outcome.as_str(), p.pending),
+            ("current", Some(0)),
+            "{p:?}"
+        );
 
         // A pure move counts zero even under a zero limit.
         git_in(&dir, &["mv", "a.md", "moved.md"]);
@@ -2746,15 +3493,22 @@ mod tests {
         assert_eq!(r.embedded, 0);
         assert_eq!(r.files_renamed, 1);
 
-        // Refused delta: the rename is NOT applied, rows stay at the old path.
+        // A zero budget defers the edited file: the move is applied, no text
+        // is embedded, the marker stays.
         git_in(&dir, &["mv", "moved.md", "again.md"]);
         write(&dir, "again.md", &a.replace(&s("a1"), &s("new")));
         git_in(&dir, &["add", "-A"]);
         git_in(&dir, &["commit", "-q", "-m", "move+edit"]);
         let before = store.meta_get(&commit_key).unwrap();
-        assert!(index_repo(&store, &embedder, &cfg).await.is_err());
-        assert!(!rows_of(&store, "moved.md").is_empty());
-        assert!(rows_of(&store, "again.md").is_empty());
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(r.mode, "partial", "{r:?}");
+        assert_eq!(
+            (r.pending_after, r.files_deferred),
+            (Some(1), Some(1)),
+            "{r:?}"
+        );
+        assert!(rows_of(&store, "moved.md").is_empty());
+        assert!(!rows_of(&store, "again.md").is_empty());
         assert_eq!(store.meta_get(&commit_key).unwrap(), before);
         assert!(texts.lock().unwrap().is_empty());
 
@@ -2834,5 +3588,299 @@ mod tests {
             err.downcast_ref::<crate::storage::LeaseLost>().is_some(),
             "{err:#}"
         );
+    }
+
+    /// Four section files of distinct words, as (path, content).
+    fn backlog(tag: &str, sizes: &[(&str, usize)]) -> Vec<(String, String)> {
+        sizes
+            .iter()
+            .map(|(path, n)| {
+                let mut c = format!("# {path}\n\n{}\n", para(&format!("{tag}{path}0-word"), 60));
+                for i in 1..*n {
+                    let words = para(&format!("{tag}{path}{i}-word"), 60);
+                    c.push_str("\n## S");
+                    c.push_str(&i.to_string());
+                    c.push_str("\n\n");
+                    c.push_str(&words);
+                    c.push('\n');
+                }
+                ((*path).to_string(), c)
+            })
+            .collect()
+    }
+
+    /// (path, key, hash, model) of every stored row: what a run wrote.
+    fn row_set(store: &Store) -> Vec<(String, String, String, String)> {
+        let mut v: Vec<_> = store
+            .repo_hashes(H, "fixture")
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.path, h.section_key, h.content_hash, h.model))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Run under `cfg` until a run is not partial; checks the marker stays at
+    /// `marker` on every partial run and returns the runs.
+    async fn run_until_current(
+        store: &Store,
+        embedder: &Embedder,
+        cfg: &IndexConfig,
+        marker: Option<&str>,
+    ) -> Vec<IndexReport> {
+        let commit_key = format!("repo_index:{H}:{}:commit", cfg.name);
+        let mut runs = Vec::new();
+        for _ in 0..20 {
+            let r = index_repo(store, embedder, cfg).await.unwrap();
+            let partial = r.mode == "partial";
+            runs.push(r.clone());
+            if !partial {
+                return runs;
+            }
+            assert_eq!(
+                store.meta_get(&commit_key).unwrap().as_deref(),
+                marker,
+                "{r:?}"
+            );
+            let local = LocalStore::new(store, H, &cfg.name);
+            let c = check_with(&local, cfg).await.unwrap();
+            assert_eq!(c.mode, "catching-up", "{c:?}");
+            let p = c.progress.unwrap();
+            assert_eq!(p.pending, r.pending_after, "{p:?}");
+        }
+        panic!("no convergence in 20 runs: {runs:?}");
+    }
+
+    #[tokio::test]
+    async fn a_backlog_over_the_budget_converges_to_the_unbounded_rows() {
+        let first = backlog(
+            "v1",
+            &[("a.md", 2), ("b.md", 1), ("big.md", 5), ("old.md", 2)],
+        );
+        let refs: Vec<(&str, &str)> = first
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let dir = git_repo("backlog", &refs);
+        // The reference store sees the same two commits without a budget.
+        let reference = Store::open(":memory:").unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let (embedder, texts) = recording(EMBED_BUDGET_CHARS, None);
+        let mut cfg = cfg(&dir, H, "fixture");
+        index_repo(&reference, &embedder, &cfg).await.unwrap();
+        cfg.policy = SelfPolicy::Small { max_texts: 3 };
+        let runs = run_until_current(&store, &embedder, &cfg, None).await;
+        assert!(runs.len() > 2, "{runs:?}");
+        // Ascending order: b (1) and a (2) fill the first run's budget.
+        assert_eq!(runs[0].embedded, 3, "{:?}", runs[0]);
+        assert_eq!(runs[0].files_processed, 2, "{:?}", runs[0]);
+        assert_eq!(row_set(&store), row_set(&reference));
+
+        // Second commit: an edit, a new file, a delete and a moved file with
+        // an edit. The incremental backlog converges too, rename included.
+        let second = backlog("v2", &[("a.md", 3), ("c.md", 4)]);
+        for (p, c) in &second {
+            write(&dir, p, c);
+        }
+        git_in(&dir, &["rm", "-q", "b.md"]);
+        git_in(&dir, &["mv", "old.md", "new.md"]);
+        let moved = std::fs::read_to_string(dir.join("new.md")).unwrap();
+        write(
+            &dir,
+            "new.md",
+            &format!("{moved}\n## Added\n\n{}\n", para("added-word", 60)),
+        );
+        git_in(&dir, &["add", "-A"]);
+        git_in(&dir, &["commit", "-q", "-m", "second"]);
+        let old_marker = store
+            .meta_get(&format!("repo_index:{H}:fixture:commit"))
+            .unwrap();
+        let mut unbounded = cfg.clone();
+        unbounded.policy = SelfPolicy::All;
+        index_repo(&reference, &embedder, &unbounded).await.unwrap();
+        texts.lock().unwrap().clear();
+        let runs = run_until_current(&store, &embedder, &cfg, old_marker.as_deref()).await;
+        assert!(runs.len() > 1, "{runs:?}");
+        assert_eq!(runs[0].files_renamed, 1, "{:?}", runs[0]);
+        assert!(runs[1..].iter().all(|r| r.files_renamed == 0), "{runs:?}");
+        assert_eq!(row_set(&store), row_set(&reference));
+        // Every text was embedded once: nothing written early was redone.
+        let embedded: usize = runs.iter().map(|r| r.embedded).sum();
+        assert_eq!(embedded, texts.lock().unwrap().len());
+        let last = runs.last().unwrap();
+        assert_eq!(
+            store
+                .meta_get(&format!("repo_index:{H}:fixture:commit"))
+                .unwrap()
+                .as_deref(),
+            Some(last.head.as_str())
+        );
+        let local = LocalStore::new(&store, H, "fixture");
+        assert_eq!(check_with(&local, &cfg).await.unwrap().mode, "current");
+        let p = store.repo_progress(H, "fixture").unwrap().unwrap();
+        assert_eq!(
+            (p.outcome.as_str(), p.pending),
+            ("current", Some(0)),
+            "{p:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_partial_run_after_a_rewind_keeps_the_old_marker_and_converges() {
+        let s = |w: &str| para(&format!("{w}-word"), 60);
+        let dir = git_repo(
+            "rewind-partial",
+            &[("a.md", &format!("# A\n\n{}\n", s("base")))],
+        );
+        with_remote(&dir);
+        let store = Store::open(":memory:").unwrap();
+        let reference = Store::open(":memory:").unwrap();
+        let (embedder, _texts) = recording(EMBED_BUDGET_CHARS, None);
+        let mut cfg = cfg(&dir, H, "fixture");
+        cfg.git_ref = Some("HEAD".into());
+        // Unpushed commit X indexed, then amended to X' with a backlog.
+        write(&dir, "a.md", &format!("# A\n\n{}\n", s("first")));
+        git_in(&dir, &["commit", "-q", "-am", "x"]);
+        let x = index_repo(&store, &embedder, &cfg).await.unwrap().head;
+        for (p, c) in backlog("amend", &[("a.md", 2), ("b.md", 3), ("c.md", 3)]) {
+            write(&dir, &p, &c);
+        }
+        git_in(&dir, &["add", "-A"]);
+        git_in(&dir, &["commit", "-q", "--amend", "-m", "x2"]);
+        let mut unbounded = cfg.clone();
+        unbounded.policy = SelfPolicy::All;
+        index_repo(&reference, &embedder, &unbounded).await.unwrap();
+        cfg.policy = SelfPolicy::Small { max_texts: 3 };
+        let runs = run_until_current(&store, &embedder, &cfg, Some(x.as_str())).await;
+        assert!(runs.len() > 1, "{runs:?}");
+        assert!(runs.iter().all(|r| r.rewound.is_some()), "{runs:?}");
+        assert_eq!(runs[0].mode, "partial");
+        assert_eq!(row_set(&store), row_set(&reference));
+        assert!(!texts_of(&store, "a.md").contains("first-word"));
+    }
+
+    #[tokio::test]
+    async fn a_partial_run_after_an_upstream_force_push_keeps_the_old_marker_and_converges() {
+        let (_dir, bare, store, embedder, _texts, cfg) = indexed_remote_ref("force-partial", &[]);
+        let old = index_repo(&store, &embedder, &cfg).await.unwrap().head;
+        // Upstream rewrites main with a backlog; a fresh clone never had
+        // the stored commit, so every catch-up run is a full pass.
+        let up = clone_of(&bare, "force-partial-up");
+        for (p, c) in backlog("fp", &[("a.md", 2), ("b.md", 3), ("c.md", 3), ("d.md", 1)]) {
+            write(&up, &p, &c);
+        }
+        git_in(&up, &["add", "-A"]);
+        git_in(&up, &["commit", "-q", "--amend", "-m", "x2"]);
+        git_in(&up, &["push", "-q", "-f", "origin", "HEAD:main"]);
+        let fresh = clone_of(&bare, "force-partial-fresh");
+        let mut cfg = cfg.clone();
+        cfg.repo_path = fresh;
+        let reference = Store::open(":memory:").unwrap();
+        index_repo(&reference, &embedder, &cfg).await.unwrap();
+        cfg.policy = SelfPolicy::Small { max_texts: 3 };
+        let runs = run_until_current(&store, &embedder, &cfg, Some(old.as_str())).await;
+        assert!(runs.len() > 1, "{runs:?}");
+        for r in &runs {
+            assert!(r.mode == "full" || r.mode == "partial", "{r:?}");
+            assert!(
+                r.rewound.as_deref().unwrap().contains("force push"),
+                "{r:?}"
+            );
+            assert_eq!(r.fetch.as_ref().unwrap().result, "ok", "{r:?}");
+        }
+        assert_eq!(row_set(&store), row_set(&reference));
+        assert_ne!(runs.last().unwrap().head, old);
+    }
+
+    #[test]
+    fn load_gate_skips_only_above_a_set_limit_with_a_reading() {
+        assert!(load_gate(Some(3.5), Some(2.0)).unwrap().contains("3.50"));
+        assert!(load_gate(Some(3.5), Some(2.0)).unwrap().contains("2.00"));
+        assert_eq!(load_gate(Some(2.0), Some(2.0)), None);
+        assert_eq!(load_gate(Some(9.0), None), None);
+        assert_eq!(load_gate(None, Some(0.0)), None, "no reading: no gate");
+    }
+
+    #[tokio::test]
+    async fn a_run_over_the_load_limit_skips_and_writes_no_rows() {
+        let dir = git_repo(
+            "load",
+            &[("a.md", &format!("# A\n\n{}\n", para("a-word", 60)))],
+        );
+        let store = Store::open(":memory:").unwrap();
+        let (embedder, texts) = recording(EMBED_BUDGET_CHARS, None);
+        let mut cfg = cfg(&dir, H, "fixture");
+        // Below any real reading, so the gate closes wherever there is one.
+        cfg.max_load = Some(-1.0);
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        if read_load_average().is_none() {
+            // No /proc/loadavg (macOS): no gate, the run goes on.
+            assert_eq!(r.embedded, 1, "{r:?}");
+            return;
+        }
+        assert_eq!(r.skip_kind.as_deref(), Some("load"), "{r:?}");
+        assert!(r.skipped.as_deref().unwrap().contains("-1.00"), "{r:?}");
+        assert!(r.load.is_some(), "{r:?}");
+        assert!(texts.lock().unwrap().is_empty());
+        assert!(store.repo_all().unwrap().is_empty());
+        let (commit, _, lease) = store.repo_state(H, "fixture").unwrap();
+        assert!(commit.is_none() && lease.is_none());
+        // Only the progress record names the skip.
+        let p = store.repo_progress(H, "fixture").unwrap().unwrap();
+        assert_eq!(p.outcome, "skipped", "{p:?}");
+        assert!(p.reason.unwrap().contains("load average"));
+        // A limit above the reading runs.
+        cfg.max_load = Some(f64::MAX);
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(r.embedded, 1, "{r:?}");
+
+        // A skip between two partial runs keeps the slot catching-up.
+        write(&dir, "b.md", &format!("# B\n\n{}\n", para("b-word", 60)));
+        write(&dir, "c.md", &format!("# C\n\n{}\n", para("c-word", 60)));
+        git_in(&dir, &["add", "-A"]);
+        git_in(&dir, &["commit", "-q", "-m", "two"]);
+        cfg.policy = SelfPolicy::Small { max_texts: 1 };
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(
+            (r.mode.as_str(), r.pending_after),
+            ("partial", Some(1)),
+            "{r:?}"
+        );
+        cfg.max_load = Some(-1.0);
+        let r = index_repo(&store, &embedder, &cfg).await.unwrap();
+        assert_eq!(r.skip_kind.as_deref(), Some("load"), "{r:?}");
+        let local = LocalStore::new(&store, H, "fixture");
+        let c = check_with(&local, &cfg).await.unwrap();
+        assert_eq!(c.mode, "catching-up", "{c:?}");
+        let p = c.progress.unwrap();
+        assert_eq!(
+            (p.outcome.as_str(), p.done, p.pending),
+            ("skipped", 1, Some(1)),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn progress_adds_up_partial_runs_of_one_marker_and_keeps_it_over_a_skip() {
+        let rec = |outcome: &str, marker: Option<&str>, done: usize, pending: Option<usize>| {
+            IndexProgress {
+                outcome: outcome.into(),
+                marker: marker.map(str::to_string),
+                done,
+                pending,
+                ..Default::default()
+            }
+        };
+        let p1 = merge_progress(None, rec("partial", Some("m"), 3, Some(7)));
+        let p2 = merge_progress(Some(&p1), rec("partial", Some("m"), 3, Some(4)));
+        assert_eq!((p2.done, p2.pending), (6, Some(4)));
+        let skip = merge_progress(Some(&p2), rec("skipped", None, 0, None));
+        assert_eq!(
+            (skip.marker.as_deref(), skip.done, skip.pending),
+            (Some("m"), 6, Some(4))
+        );
+        let done = merge_progress(Some(&skip), rec("current", Some("n"), 4, Some(0)));
+        assert_eq!((done.done, done.pending), (4, Some(0)));
     }
 }

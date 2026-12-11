@@ -198,6 +198,10 @@ pub async fn get_state(
         Ok(f) => f,
         Err(e) => return store_err(&e),
     };
+    let progress = match state.store.repo_progress(&scope, &q.repo) {
+        Ok(p) => p,
+        Err(e) => return store_err(&e),
+    };
     match state.store.repo_state(&scope, &q.repo) {
         Ok((commit, dirty, lease)) => {
             let lease = lease
@@ -206,7 +210,7 @@ pub async fn get_state(
             Json(json!({
                 "scope": scope, "repo": q.repo, "commit": commit, "dirty": dirty,
                 "model": state.embedding_model, "dim": EMBEDDING_DIM,
-                "fingerprint": fingerprint, "lease": lease,
+                "fingerprint": fingerprint, "lease": lease, "progress": progress,
             }))
             .into_response()
         }
@@ -547,6 +551,21 @@ pub async fn post_marker(
     ) {
         Ok(()) => {
             tracing::info!(%scope, repo = %head.repo, holder = %head.holder, commit = %b.commit, dirty = ?b.dirty, fingerprint = ?b.fingerprint, bump = b.bump, "repo-index marker set");
+            // A remote run ends with the marker and has no budget, so the
+            // marker is its "current" record. Skips and errors on the client
+            // are not recorded here.
+            let progress = crate::domain::IndexProgress {
+                time_ms: now_ms(),
+                outcome: "current".into(),
+                marker: Some(b.commit.clone()),
+                target: Some(b.commit.clone()),
+                pending: Some(0),
+                by: "remote".into(),
+                ..Default::default()
+            };
+            if let Err(e) = state.store.set_repo_progress(&scope, &head.repo, &progress) {
+                tracing::warn!(%scope, repo = %head.repo, commit = %b.commit, error = %format!("{e:#}"), "recording the remote run's progress failed");
+            }
             // The server holds the memories, so it derives the section tags
             // (crate::repo_tags). A failure is logged; the marker stands.
             let (store, repo) = (std::sync::Arc::clone(&state.store), head.repo.clone());
@@ -717,6 +736,7 @@ impl IndexStore for RemoteStore {
             model: v["model"].as_str().map(str::to_string),
             // An older server sends none: nothing is compared.
             fingerprint: v["fingerprint"].as_str().map(str::to_string),
+            progress: serde_json::from_value(v["progress"].clone()).ok(),
         })
     }
     async fn hashes(&self) -> Result<Vec<RepoHash>> {

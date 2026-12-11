@@ -64,7 +64,10 @@ case. `limit` is 1 to 200 (default 50). The answer has `files`, `count`,
 ## `stats`
 
 Total memories, the count per category and the database size, for the
-key's own scope or the granted `scopes`.
+key's own scope or the granted `scopes`. `index_slots` (left out when
+empty) has the last recorded index run per `scope/repo`: `outcome`
+(`current`, `partial`, `skipped`, `refused`, `error`), `reason`, `marker`,
+`target`, `done`, `pending`, `by` and `time_ms`.
 
 ## Other HTTP routes
 

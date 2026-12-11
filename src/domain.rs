@@ -80,4 +80,38 @@ pub struct Stats {
     pub archived_memories: u64,
     pub by_category: BTreeMap<String, u64>,
     pub db_size_bytes: u64,
+    /// The last recorded index run per repo slot of these scopes, keyed
+    /// `scope/repo`. Empty (and left out) when no run recorded one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub index_slots: BTreeMap<String, IndexProgress>,
+}
+
+/// What the last index run of one (scope, repo) slot did, stored in `meta`
+/// under `repo_index:<scope>:<repo>:progress`. A slot that a budgeted run
+/// is catching up reads `partial` here while its marker stays behind.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexProgress {
+    /// Unix milliseconds of the record.
+    pub time_ms: u64,
+    /// current | partial | skipped | refused | error.
+    pub outcome: String,
+    /// Why a run skipped, was refused or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The commit the store's marker holds after the run.
+    #[serde(default)]
+    pub marker: Option<String>,
+    /// The commit the run aimed at (the source head).
+    #[serde(default)]
+    pub target: Option<String>,
+    /// Texts embedded since the marker last moved (catching-up progress).
+    #[serde(default)]
+    pub done: usize,
+    /// Texts still to embed before the marker can move; None when unknown.
+    #[serde(default)]
+    pub pending: Option<usize>,
+    /// `local` (this machine wrote the db) or `remote` (a client, recorded
+    /// by the server when it set the marker).
+    #[serde(default)]
+    pub by: String,
 }

@@ -6013,6 +6013,16 @@ mod tests {
             st.fingerprint.as_deref(),
             Some(crate::repo_index::config_fingerprint(&cfg).as_str())
         );
+        // The server records the remote run when it sets the marker.
+        let p = st.progress.clone().unwrap();
+        assert_eq!(
+            (p.outcome.as_str(), p.by.as_str(), p.pending),
+            ("current", "remote", Some(0)),
+            "{p:?}"
+        );
+        assert_eq!(p.marker.as_deref(), Some(r.head.as_str()), "{p:?}");
+        let stats = state.store.stats(&[H.to_string()]).unwrap();
+        assert_eq!(stats.index_slots[&format!("{H}/fixture")], p);
         let check = |c| async move {
             crate::repo_index::check_with(&client(), c)
                 .await

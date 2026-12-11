@@ -79,9 +79,9 @@ quoting rules). Default `$HOME/.config/mem0ri4n/repos.json`, overridden by
   the config is bad.
 - Budget (`MEM0RI4N_INDEX_SELF=small`, local mode only): one budget of
   `MEM0RI4N_INDEX_SELF_MAX_TEXTS` for the whole batch. Each entry may embed
-  what is left; its pre-pass refuses before it writes. Earlier entries may
-  already be done when a later one is refused. `--allow-slow` and remote
-  runs have no limit.
+  what is left and defers the rest (`partial`, marker kept); an entry that
+  starts with nothing left processes only free files. `--allow-slow` and
+  remote runs have no limit.
 - No pruning: a removed repo keeps its rows. A config may cover only part
   of a shared scope, so absence is no authority to delete.
 

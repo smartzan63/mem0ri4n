@@ -33,6 +33,20 @@ fn self_policy(allow_slow: bool) -> anyhow::Result<mem0ri4n::repo_index::SelfPol
     })
 }
 
+/// `MEM0RI4N_INDEX_SELF_MAX_LOAD`: the 1-minute load average above which
+/// a local run skips. Unset or empty: no gate.
+fn self_max_load() -> anyhow::Result<Option<f64>> {
+    let v = env_or("MEM0RI4N_INDEX_SELF_MAX_LOAD", "");
+    let v = v.trim();
+    if v.is_empty() {
+        return Ok(None);
+    }
+    match v.parse::<f64>() {
+        Ok(f) if f.is_finite() && f >= 0.0 => Ok(Some(f)),
+        _ => anyhow::bail!("MEM0RI4N_INDEX_SELF_MAX_LOAD must be a number >= 0, got {v:?}"),
+    }
+}
+
 /// `MEM0RI4N_INDEX_STATUS_FILE`, else
 /// `${XDG_STATE_HOME:-$HOME/.local/state}/mem0ri4n/index-status.json`;
 /// None when set to `off` or when no home is known.
@@ -115,6 +129,59 @@ fn batch_args(rest: &[String]) -> anyhow::Result<BatchArgs> {
             .ok_or_else(|| anyhow::anyhow!("HOME is unset; pass --config <file>"))?;
         std::path::Path::new(&home).join(".config/mem0ri4n/repos.json")
     };
+    Ok(a)
+}
+
+struct IndexRepoArgs {
+    repo: String,
+    scope: String,
+    name: Option<String>,
+    excludes: Vec<String>,
+    allow_slow: bool,
+    remote: Option<String>,
+    git_ref: Option<String>,
+}
+
+const INDEX_REPO_USAGE: &str =
+    "usage: mem0ri4n index-repo --repo <path> --scope <scope> [--name <repo-name>] \
+    [--exclude <glob>]... [--allow-slow] [--remote <server-url> [--ref <git-ref>]]";
+
+fn index_repo_args(rest: &[String]) -> anyhow::Result<IndexRepoArgs> {
+    let (mut repo, mut scope) = (None, None);
+    let mut a = IndexRepoArgs {
+        repo: String::new(),
+        scope: String::new(),
+        name: None,
+        excludes: Vec::new(),
+        allow_slow: false,
+        remote: None,
+        git_ref: None,
+    };
+    let mut it = rest.iter();
+    while let Some(flag) = it.next() {
+        let mut value = || {
+            it.next()
+                .filter(|v| !v.starts_with("--") && !v.is_empty())
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("{flag} needs a value; {INDEX_REPO_USAGE}"))
+        };
+        match flag.as_str() {
+            "--repo" => repo = Some(value()?),
+            "--scope" => scope = Some(value()?),
+            "--name" => a.name = Some(value()?),
+            "--exclude" => a.excludes.push(value()?),
+            "--allow-slow" => a.allow_slow = true,
+            "--remote" => a.remote = Some(value()?),
+            "--ref" => a.git_ref = Some(value()?),
+            other => anyhow::bail!("unknown argument {other:?}; {INDEX_REPO_USAGE}"),
+        }
+    }
+    a.repo = repo.ok_or_else(|| anyhow::anyhow!("--repo is required; {INDEX_REPO_USAGE}"))?;
+    a.scope = scope.ok_or_else(|| anyhow::anyhow!("--scope is required; {INDEX_REPO_USAGE}"))?;
+    anyhow::ensure!(
+        a.remote.is_some() || a.git_ref.is_none(),
+        "--ref only applies with --remote; {INDEX_REPO_USAGE}"
+    );
     Ok(a)
 }
 
@@ -225,6 +292,12 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    // Checked before any provider, key or db, so a wrong argument starts no
+    // run.
+    let index_repo = match subcommand.as_deref() {
+        Some("index-repo") => Some(index_repo_args(&rest)?),
+        _ => None,
+    };
     // Checked before any provider or db, so a bad file fails fast.
     let batch = match subcommand.as_deref() {
         Some("index-repos") => {
@@ -389,6 +462,10 @@ async fn main() -> anyhow::Result<()> {
                 Some(_) => SelfPolicy::All,
                 None => self_policy(a.allow_slow)?,
             },
+            max_load: match a.remote {
+                Some(_) => None,
+                None => self_max_load()?,
+            },
         };
         let labels: Vec<String> = entries
             .iter()
@@ -397,7 +474,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(
             config = %a.config.display(), repos = ?labels, only = ?a.only, remote = ?a.remote,
             provider = %provider_name, model = %model, doc_prefix_chars, embed_url = ?embed_choice,
-            policy = ?opts.policy, trigger = ?opts.trigger, check = a.check, "indexing repos from config"
+            policy = ?opts.policy, max_load = ?opts.max_load, trigger = ?opts.trigger, check = a.check, "indexing repos from config"
         );
         let report = if let Some(url) = &a.remote {
             run_batch(&entries, &embedder, &opts, |e| {
@@ -444,43 +521,21 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if subcommand.as_deref() == Some("index-repo") {
-        const USAGE: &str =
-            "usage: mem0ri4n index-repo --repo <path> --scope <scope> [--name <repo-name>] \
-            [--exclude <glob>]... [--allow-slow] [--remote <server-url> [--ref <git-ref>]]";
-        let flag = |name: &str| {
-            rest.iter()
-                .position(|a| a == name)
-                .and_then(|i| rest.get(i + 1))
-                .filter(|v| !v.starts_with("--"))
-                .cloned()
-        };
-        let mut excludes = Vec::new();
-        for (i, a) in rest.iter().enumerate() {
-            if a == "--exclude" {
-                match rest
-                    .get(i + 1)
-                    .filter(|v| !v.starts_with("--") && !v.is_empty())
-                {
-                    Some(v) => excludes.push(v.clone()),
-                    None => anyhow::bail!("--exclude needs a glob; {USAGE}"),
-                }
-            }
-        }
-        let allow_slow = rest.iter().any(|a| a == "--allow-slow");
+    if let Some(IndexRepoArgs {
+        repo,
+        scope,
+        name,
+        excludes,
+        allow_slow,
+        remote,
+        git_ref,
+    }) = index_repo
+    {
         if std::env::var("MEM0RI4N_INDEX_MAX_FALLBACK_TEXTS").is_ok_and(|v| !v.is_empty()) {
             tracing::warn!("MEM0RI4N_INDEX_MAX_FALLBACK_TEXTS was removed in 0.14.0 and is ignored; use MEM0RI4N_INDEX_SELF / MEM0RI4N_INDEX_SELF_MAX_TEXTS");
         }
-        let repo = flag("--repo").ok_or_else(|| anyhow::anyhow!(USAGE))?;
-        let scope = flag("--scope").ok_or_else(|| anyhow::anyhow!(USAGE))?;
-        let remote = flag("--remote");
-        let git_ref = flag("--ref");
-        anyhow::ensure!(
-            remote.is_some() || git_ref.is_none(),
-            "--ref only applies with --remote; {USAGE}"
-        );
         let repo_path = std::path::PathBuf::from(&repo);
-        let name = match flag("--name") {
+        let name = match name {
             Some(n) => n,
             None => std::fs::canonicalize(&repo_path)?
                 .file_name()
@@ -503,6 +558,7 @@ async fn main() -> anyhow::Result<()> {
             // A single-repo run may rewind over this clone's own rewritten
             // unpushed commits.
             kind: mem0ri4n::repo_index::RepoKind::Personal,
+            max_load: None,
         };
         let report = if let Some(url) = remote {
             // The self-indexing policy covers only a machine embedding for
@@ -523,10 +579,11 @@ async fn main() -> anyhow::Result<()> {
         } else {
             let self_mode = env_or("MEM0RI4N_INDEX_SELF", "all");
             cfg.policy = self_policy(allow_slow)?;
+            cfg.max_load = self_max_load()?;
             tracing::info!(
                 db_path = %db_path, provider = %provider_name, model = %model, %repo, %scope, %name,
                 doc_prefix_chars, excludes = ?cfg.excludes, embed_url = ?embed_choice, allow_slow,
-                self_mode = %self_mode, policy = ?cfg.policy, "indexing repo"
+                self_mode = %self_mode, policy = ?cfg.policy, max_load = ?cfg.max_load, "indexing repo"
             );
             let store = Store::open(&db_path)?;
             mem0ri4n::repo_index::index_repo(&store, &embedder, &cfg).await?

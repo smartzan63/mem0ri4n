@@ -48,11 +48,32 @@ Every machine that embeds for one store must use the same values. See
 | Variable | Default | Meaning |
 |---|---|---|
 | `MEM0RI4N_INDEX_SELF` | `all` | May a local run embed for its own db: `off`, `small` or `all`. |
-| `MEM0RI4N_INDEX_SELF_MAX_TEXTS` | `200` | The limit for `small`. `--allow-slow` lifts it. |
+| `MEM0RI4N_INDEX_SELF_MAX_TEXTS` | `200` | The budget per run for `small`: a larger backlog is indexed over several runs (mode `partial`, see [Indexing](indexing.md#self-indexing-on-a-small-shared-host)). `--allow-slow` lifts it. |
+| `MEM0RI4N_INDEX_SELF_MAX_LOAD` | unset | Local runs only: skip the run while the 1-minute load average is above this number (for example `3` on a 4-core host). Unset or empty: no gate. No gate where there is no `/proc/loadavg`. |
 | `MEM0RI4N_INDEX_KEY` | unset | Key for `--remote` runs, sent as `x-api-key`. A repo list entry can name another variable with `key_env`. |
 | `MEM0RI4N_INDEX_TRIGGER` | `manual` | What started the run: `commit`, `session`, `idle` or `manual`. `--trigger` wins. |
 | `MEM0RI4N_INDEX_STATUS_FILE` | `${XDG_STATE_HOME:-~/.local/state}/mem0ri4n/index-status.json` | Where each run writes what it saw. `off` turns it off. |
 | `MEM0RI4N_INDEX_ALLOW_REWIND` | unset | `1` lets a run move the store back to an older commit. |
+
+## Embedder CPU limits (container)
+
+mem0ri4n cannot limit how much CPU the embedder uses; the guarantee has to
+come from the container runtime. `deploy/server/compose.example.yml` reads
+these variables for its embedder service:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEM0RI4N_EMBED_CPUSET` | none, required | Cores the embedder may run on, for example `1-3`. Compose has no value for "all cores", so set `0-<N-1>` for all of them. |
+| `MEM0RI4N_EMBED_THREADS` | `4` | llama-server `-t`. Set it to the number of pinned cores. |
+| `MEM0RI4N_EMBED_CPU_SHARES` | `1024` | Relative CPU weight under contention (`cpu_shares`; 1024 is the runtime default). |
+
+On a small shared host (for example 4 cores that also run other services),
+pin the embedder to all cores but one (`MEM0RI4N_EMBED_CPUSET=1-3`), set
+the threads to the pinned cores (`MEM0RI4N_EMBED_THREADS=3`) and lower the
+shares (`MEM0RI4N_EMBED_CPU_SHARES=256`). Core 0 then always has room for
+the other services, and when they need more, they win the shared cores.
+Combine it with `MEM0RI4N_INDEX_SELF=small` and
+`MEM0RI4N_INDEX_SELF_MAX_LOAD`.
 
 ## Hook client (`mem0ri4n-recall`)
 

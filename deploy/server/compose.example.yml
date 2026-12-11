@@ -1,0 +1,74 @@
+# A mem0ri4n server with its own CPU-limited embedder, for a small shared
+# host that indexes its own checkouts. A reference, not a turnkey setup:
+# copy it, set the variables, and adjust paths.
+#
+# The embedder image is the static llama-server of deploy/embedder/Dockerfile:
+#   podman build -t mem0ri4n-embed:local deploy/embedder
+# The model file is what `deploy/embedder/run-embedder.sh fetch` downloads
+# (nomic-embed-text v1.5, Q8_0); put it next to this file or change the path.
+#
+# CPU limits (docs/configuration.md, "Embedder CPU limits"):
+#   MEM0RI4N_EMBED_CPUSET      cores, e.g. 1-3. Required: compose has no
+#                              value meaning "all cores"; use 0-<N-1> for all.
+#   MEM0RI4N_EMBED_THREADS     llama-server -t; set it to the pinned cores.
+#   MEM0RI4N_EMBED_CPU_SHARES  relative weight under contention (1024 is
+#                              the runtime default; lower yields to others).
+# A small shared host with 4 cores: CPUSET=1-3, THREADS=3, CPU_SHARES=256.
+#
+# The server key: MEM0RI4N_KEYS as in README.md ("Run the server").
+
+services:
+  embedder:
+    image: mem0ri4n-embed:local
+    command:
+      - -m
+      - /model.gguf
+      - --embedding
+      - --pooling
+      - mean
+      - -c
+      - "8192"
+      - -np
+      - "4"
+      - -b
+      - "2048"
+      - -ub
+      - "2048"
+      - -ngl
+      - "0"
+      - -t
+      - "${MEM0RI4N_EMBED_THREADS:-4}"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    volumes:
+      - ./nomic-embed-text-v1.5.Q8_0.gguf:/model.gguf:ro
+    cpuset: "${MEM0RI4N_EMBED_CPUSET:?set MEM0RI4N_EMBED_CPUSET, e.g. 1-3 (0-N for all cores)}"
+    cpu_shares: ${MEM0RI4N_EMBED_CPU_SHARES:-1024}
+    restart: unless-stopped
+
+  mem0ri4n:
+    image: ghcr.io/smartzan63/mem0ri4n:v0.29.0
+    depends_on:
+      - embedder
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      MEM0RI4N_KEYS: "${MEM0RI4N_KEYS:?set MEM0RI4N_KEYS, see README.md}"
+      EMBEDDING_PROVIDER: openai-compatible
+      OPENAI_BASE_URL: http://embedder:8080/v1
+      EMBEDDING_MODEL: nomic-embed-text
+      EMBEDDING_DOC_PREFIX: "search_document: "
+      EMBEDDING_QUERY_PREFIX: "search_query: "
+      # Self-indexing on this host: a budget per run and a load gate. They
+      # apply to `index-repo` and `index-repos` runs started in this
+      # container (for example from a host cron with `compose exec`); a run
+      # of the binary outside the container needs the same variables in its
+      # own environment. The push webhook does not use them.
+      MEM0RI4N_INDEX_SELF: small
+      MEM0RI4N_INDEX_SELF_MAX_TEXTS: "60"
+      MEM0RI4N_INDEX_SELF_MAX_LOAD: "3"
+    restart: unless-stopped

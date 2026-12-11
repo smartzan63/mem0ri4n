@@ -3,6 +3,64 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The first public release is 0.28.9.
 
+## [0.29.0] - 2026-12-11
+
+### Changed
+
+- An entry that indexes a remote-tracking ref (such as `origin/main`) now
+  follows upstream force pushes on its own. The run and `--check` fetch
+  that one branch first (60 second timeout). After a successful fetch, a
+  stored commit the new tip does not contain is treated as rewritten
+  upstream: the run moves the store to the new tip (incremental, or a full
+  pass that keeps unchanged rows when the old commit is not in the clone)
+  and reports `rewound` with an `upstream force push` reason. Before, such
+  an entry stayed `behind` until `MEM0RI4N_INDEX_ALLOW_REWIND=1` was set.
+  When the fetch fails, the old rule holds (skip, never rewind) and the
+  reason names the fetch error. Shallow clones never rewind. `HEAD`, local
+  branches and the working tree are never fetched.
+- The index report has a `fetch` object (result, error, `fetch_ms`, head
+  before and after the fetch) and a `verdict` reason; the "repo index run
+  start" log line carries the same.
+- `MEM0RI4N_INDEX_SELF=small` no longer refuses a large local run. It embeds
+  the files with the fewest pending texts first while the total stays within
+  `MEM0RI4N_INDEX_SELF_MAX_TEXTS`, writes them, and leaves the rest for the
+  next run with the marker unchanged (mode `partial`, with
+  `pending_after` and `files_deferred`). Each later run starts from the old
+  marker, finds the written files kept, and the run that fits moves the
+  marker. A single file over the budget is processed alone, so every run
+  makes progress. Before, such a run was refused and the slot stayed stale
+  until a client with a GPU indexed it. `off` still refuses; `--allow-slow`,
+  `all` and remote runs have no budget. In `index-repos` a partial entry
+  reports `partial`; an entry that starts with the batch budget spent
+  processes only files that need no embedding.
+
+### Added
+
+- `MEM0RI4N_INDEX_SELF_MAX_LOAD`: a local run reads the 1-minute load
+  average first and skips (mode `skipped`, `index-repos` status `load`,
+  exit 0, no rows, no marker) while it is above this value. Unset or empty:
+  no gate. Without `/proc/loadavg` there is no gate, and the log says so.
+- Each run records its outcome per slot in the store (`current`, `partial`,
+  `skipped`, `refused`, `error`, with marker, target and pending texts).
+  `index-repos --check` reports a stale slot whose last run was partial as
+  `catching-up` with `done/pending` in its reason (exit 0, like `stale`;
+  `index-client.sh` runs it), and the MCP `stats` tool lists the records as
+  `index_slots`. The server records a remote run when it sets the marker.
+- `deploy/server/compose.example.yml`: the server plus a CPU-limited
+  embedder (`MEM0RI4N_EMBED_CPUSET`, `MEM0RI4N_EMBED_THREADS`,
+  `MEM0RI4N_EMBED_CPU_SHARES`), see docs/configuration.md.
+
+### Fixed
+
+- A rename that an earlier run already applied (an uncommitted move seen
+  again after the commit, or a partial run's move seen again from the kept
+  marker) is no longer applied twice. Before, the second apply dropped the
+  rows at the new path and the file was embedded again.
+
+- `mem0ri4n index-repo` now fails on an unknown argument with a usage
+  message before doing anything. Before, an unknown flag such as `--check`
+  was ignored and a real index run started.
+
 ## [0.28.11] - 2026-12-09
 
 ### Added

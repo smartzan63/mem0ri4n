@@ -231,37 +231,11 @@ fn now_ms() -> u128 {
 /// `git fetch` with a wall timeout, so a hung remote cannot hold the single
 /// flight forever.
 fn fetch(path: &std::path::Path) -> Result<(), String> {
-    let mut child = std::process::Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["fetch", "--prune", "--quiet", "origin"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot start git: {e}"))?;
-    let t0 = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(st)) if st.success() => return Ok(()),
-            Ok(Some(st)) => {
-                let mut err = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = e.read_to_string(&mut err);
-                }
-                return Err(format!("git fetch exited {st}: {}", err.trim()));
-            }
-            Ok(None) if t0.elapsed() > FETCH_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("git fetch timed out after {FETCH_TIMEOUT:?}"));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(format!("git fetch wait failed: {e}")),
-        }
-    }
+    crate::repo_index::git_with_timeout(
+        path,
+        &["fetch", "--prune", "--quiet", "origin"],
+        FETCH_TIMEOUT,
+    )
 }
 
 async fn run_once(hook: &Webhook, store: &Store, embedder: &Embedder, target: &Target) -> Value {
@@ -302,6 +276,7 @@ async fn run_once(hook: &Webhook, store: &Store, embedder: &Embedder, target: &T
         remote: true,
         check_only: false,
         policy: SelfPolicy::All,
+        max_load: None,
     };
     let report = run_batch(&entries, embedder, &opts, |e| {
         Ok(Box::new(LocalStore::new(store, &e.scope, &e.name)) as Box<dyn IndexStore>)

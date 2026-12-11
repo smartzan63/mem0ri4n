@@ -2,7 +2,7 @@
 //! migration runs inside `Store::open()`, so code and schema cannot drift
 //! apart. One `Mutex<Connection>`, no pool: personal scale.
 
-use crate::domain::{is_valid_category, is_valid_scope, Memory, MemoryLink, Stats};
+use crate::domain::{is_valid_category, is_valid_scope, IndexProgress, Memory, MemoryLink, Stats};
 use anyhow::{anyhow, bail, Result};
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -769,6 +769,8 @@ pub fn now_ms() -> u64 {
 
 /// `repo_meta_key` suffix: when the repo's last indexing run finished.
 const FINISHED_AT: &str = "finished_at";
+/// `repo_meta_key` suffix: the last run's [`IndexProgress`] (JSON).
+const PROGRESS: &str = "progress";
 
 pub(crate) fn repo_meta_key(scope: &str, repo: &str, what: &str) -> String {
     format!("repo_index:{scope}:{repo}:{what}")
@@ -1388,12 +1390,31 @@ impl Store {
         }
         let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
         let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let mut index_slots = BTreeMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT key, value FROM meta
+             WHERE substr(key, 1, length(?1)) = ?1 AND key LIKE ?2",
+        )?;
+        for scope in scopes {
+            let prefix = format!("repo_index:{scope}:");
+            let rows = stmt.query_map(params![prefix, format!("%:{PROGRESS}")], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (key, value) = row?;
+                let repo = key[prefix.len()..key.len() - PROGRESS.len() - 1].to_string();
+                if let Ok(p) = serde_json::from_str::<IndexProgress>(&value) {
+                    index_slots.insert(format!("{scope}/{repo}"), p);
+                }
+            }
+        }
         Ok(Stats {
             scopes: scopes.to_vec(),
             total_memories: total,
             archived_memories: archived,
             by_category,
             db_size_bytes: (page_count * page_size).cast_unsigned(),
+            index_slots,
         })
     }
 
@@ -2218,6 +2239,23 @@ impl Store {
             .meta_get(&repo_meta_key(scope, repo, "lease"))?
             .and_then(|v| serde_json::from_str(&v).ok());
         Ok((commit, dirty, lease))
+    }
+
+    /// The last recorded run of a repo slot, if any (an unreadable value
+    /// reads as none).
+    pub fn repo_progress(&self, scope: &str, repo: &str) -> Result<Option<IndexProgress>> {
+        Ok(self
+            .meta_get(&repo_meta_key(scope, repo, PROGRESS))?
+            .and_then(|v| serde_json::from_str(&v).ok()))
+    }
+
+    /// Record what a run of a repo slot did. Not under the lease: a run that
+    /// skipped before taking it records too, and the record moves no rows.
+    pub fn set_repo_progress(&self, scope: &str, repo: &str, p: &IndexProgress) -> Result<()> {
+        self.meta_set(
+            &repo_meta_key(scope, repo, PROGRESS),
+            &serde_json::to_string(p)?,
+        )
     }
 
     /// The config fingerprint stored with the repo's marker, if any.

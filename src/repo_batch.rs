@@ -225,15 +225,18 @@ pub struct BatchOptions {
     pub check_only: bool,
     /// `Small { max_texts }` is ONE budget for the whole batch.
     pub policy: SelfPolicy,
+    /// `MEM0RI4N_INDEX_SELF_MAX_LOAD` of a local batch; None for remote.
+    pub max_load: Option<f64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct EntryReport {
     pub scope: String,
     pub name: String,
-    /// ok | lease-held | behind | refused | failed | not-default-branch |
-    /// team-skipped; with `--check`: current | stale | blocked | failed |
-    /// not-default-branch | team-skipped. Keep `scope`, `name`, `status`
+    /// ok | partial | lease-held | load | behind | refused | failed |
+    /// not-default-branch | team-skipped; with `--check`: current | stale |
+    /// catching-up | blocked | failed | not-default-branch | team-skipped.
+    /// `catching-up` is a stale slot whose last run was partial. Keep `scope`, `name`, `status`
     /// the first three fields: index-client.sh reads them from the JSON.
     pub status: String,
     /// Why an entry did not run: the blocked, skipped or not-default-branch
@@ -268,7 +271,7 @@ impl BatchReport {
     /// (nothing to do), else 5: something is blocked or failed and nothing
     /// is stale, so starting an embedder would only fail again.
     pub fn check_exit_code(&self) -> i32 {
-        if self.repos.iter().any(|r| r.status == "stale") {
+        if self.repos.iter().any(|r| is_stale_status(&r.status)) {
             0
         } else if self.repos.iter().all(|r| is_idle_status(&r.status)) {
             4
@@ -276,6 +279,11 @@ impl BatchReport {
             5
         }
     }
+}
+
+/// `--check` statuses that mean "a run has work to do".
+pub fn is_stale_status(s: &str) -> bool {
+    matches!(s, "stale" | "catching-up")
 }
 
 /// Statuses that mean "nothing to do and nothing wrong".
@@ -349,6 +357,7 @@ pub async fn run_batch<'a>(
             git_ref: opts.remote.then(|| e.remote_ref()),
             doc_prefix: opts.doc_prefix.clone(),
             kind: e.kind(),
+            max_load: opts.max_load,
         };
         tracing::info!(repo = %e.label(), path = %e.path.display(), kind = e.kind().as_str(), trigger = ?opts.trigger, policy = ?cfg.policy, git_ref = ?cfg.git_ref, "batch entry start");
         let result = match open(e) {
@@ -364,6 +373,7 @@ pub async fn run_batch<'a>(
                 let status = match (&r.skip_kind, opts.check_only) {
                     (Some(k), _) => k.clone(),
                     (None, true) => r.mode.clone(),
+                    (None, false) if r.mode == "partial" => r.mode.clone(),
                     (None, false) => "ok".to_string(),
                 };
                 (status, None, Some(r))
@@ -382,7 +392,25 @@ pub async fn run_batch<'a>(
         } else {
             tracing::info!(repo = %e.label(), %status, remaining_budget = ?remaining, "batch entry done");
         }
-        let reason = report.as_ref().and_then(|r| r.skipped.clone());
+        let reason = report.as_ref().and_then(|r| {
+            r.skipped.clone().or_else(|| match r.mode.as_str() {
+                "partial" => Some(format!(
+                    "partial: {} texts embedded, {} pending, {} files deferred; marker kept at {}",
+                    r.embedded,
+                    r.pending_after.unwrap_or(0),
+                    r.files_deferred.unwrap_or(0),
+                    r.base.as_deref().unwrap_or("none")
+                )),
+                "catching-up" => r.progress.as_ref().map(|p| {
+                    format!(
+                        "catching-up {}/{}: texts embedded since the marker / still pending",
+                        p.done,
+                        p.pending.map_or_else(|| "?".to_string(), |n| n.to_string())
+                    )
+                }),
+                _ => None,
+            })
+        });
         repos.push(EntryReport {
             scope: e.scope.clone(),
             name: e.name.clone(),
@@ -393,11 +421,11 @@ pub async fn run_batch<'a>(
         });
     }
     let count = |f: &dyn Fn(&str) -> bool| repos.iter().filter(|r| f(&r.status)).count();
-    let ok = count(&|s| s == "ok" || s == "current" || s == "stale");
+    let ok = count(&|s| matches!(s, "ok" | "partial" | "current" | "stale" | "catching-up"));
     let skipped = count(&|s| {
         matches!(
             s,
-            "lease-held" | "behind" | "blocked" | "not-default-branch" | "team-skipped"
+            "lease-held" | "load" | "behind" | "blocked" | "not-default-branch" | "team-skipped"
         )
     });
     let failed = count(&|s| s == "failed" || s == "refused");
@@ -461,7 +489,7 @@ pub fn merge_status(old: &str, report: &BatchReport, now: u64) -> StatusFile {
         let reason = r.error.clone().or_else(|| r.reason.clone());
         let good = is_idle_status(&r.status) || r.status == "ok";
         match file.repos.iter_mut().find(|e| e.label == label) {
-            Some(prev) if r.status == "stale" && is_bad_status(&prev.status) => {
+            Some(prev) if is_stale_status(&r.status) && is_bad_status(&prev.status) => {
                 prev.time = now;
             }
             Some(prev) => {
@@ -534,6 +562,7 @@ mod tests {
             allow_rewind: false,
             remote: false,
             policy,
+            max_load: None,
         }
     }
 
@@ -1066,21 +1095,42 @@ mod tests {
         let open = |e: &RepoEntry| -> Result<Box<dyn IndexStore + '_>> {
             Ok(Box::new(LocalStore::new(&store, &e.scope, &e.name)))
         };
-        let r = run_batch(
-            &entries,
-            &embedder,
-            &opts(SelfPolicy::Small { max_texts: 2 }),
-            open,
-        )
-        .await;
+        let small = opts(SelfPolicy::Small { max_texts: 2 });
+        let r = run_batch(&entries, &embedder, &small, open).await;
         let st: Vec<&str> = r.repos.iter().map(|x| x.status.as_str()).collect();
-        assert_eq!(st, ["ok", "ok", "refused"], "{r:?}");
+        // The spent budget defers c: no text, no marker, not a failure.
+        assert_eq!(st, ["ok", "ok", "partial"], "{r:?}");
         assert!(
-            r.repos[2].error.as_deref().unwrap().contains("limit 0"),
+            r.repos[2].reason.as_deref().unwrap().contains("1 pending"),
             "{r:?}"
         );
         assert_eq!(texts.lock().unwrap().len(), 2);
         assert!(store.repo_hashes("me", "c").unwrap().is_empty());
-        assert_eq!(r.exit_code(), 3);
+        assert!(store.repo_state("me", "c").unwrap().0.is_none());
+        assert_eq!(r.exit_code(), 0);
+
+        // The check reads c as catching-up, and that is stale work (exit 0).
+        let mut check = opts(SelfPolicy::Small { max_texts: 2 });
+        check.check_only = true;
+        let r = run_batch(&entries, &embedder, &check, open).await;
+        let st: Vec<&str> = r.repos.iter().map(|x| x.status.as_str()).collect();
+        assert_eq!(st, ["current", "current", "catching-up"], "{r:?}");
+        assert!(
+            r.repos[2]
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("catching-up 0/1"),
+            "{r:?}"
+        );
+        assert_eq!(r.check_exit_code(), 0);
+
+        // The next batch: a and b embed nothing, so c gets the budget.
+        let r = run_batch(&entries, &embedder, &small, open).await;
+        let st: Vec<&str> = r.repos.iter().map(|x| x.status.as_str()).collect();
+        assert_eq!(st, ["ok", "ok", "ok"], "{r:?}");
+        assert_eq!(texts.lock().unwrap().len(), 3);
+        let r = run_batch(&entries, &embedder, &check, open).await;
+        assert_eq!(r.check_exit_code(), 4, "{r:?}");
     }
 }
