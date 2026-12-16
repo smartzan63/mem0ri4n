@@ -70,7 +70,7 @@ fn tail_chars(s: &str, n: usize) -> String {
     s.chars().skip(total.saturating_sub(n)).collect()
 }
 
-fn fence_of(line: &str) -> Option<(char, usize)> {
+pub(crate) fn fence_of(line: &str) -> Option<(char, usize)> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
         return None;

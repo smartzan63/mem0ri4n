@@ -3,6 +3,18 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The first public release is 0.28.9.
 
+## [Unreleased]
+
+### Added
+
+- `okf-check` subcommand: typed relations between glossary terms (W3C SKOS,
+  with the ISO 25964 generic, partitive and instantial forms) written as
+  markdown field lists, checked for SKOS integrity (unknown targets,
+  hierarchy cycles, S27, S13), with per-relation evidence checked by
+  fragment hash and a review digest. JSON, text and Mermaid output;
+  `--stamp` fills empty hashes. See docs/glossary.md.
+- Plugin skill `glossary` for writing terms, evidence and reviews.
+
 ## [0.29.0] - 2026-12-11
 
 ### Changed

@@ -148,6 +148,7 @@ fn an_unknown_subcommand_lists_every_subcommand() {
         "index-repo ",
         "index-repos",
         "okf-index",
+        "okf-check",
         "hash-key",
     ] {
         assert!(text.contains(sub), "usage lacks {sub}: {text}");

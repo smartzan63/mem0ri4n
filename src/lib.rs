@@ -5,6 +5,7 @@ pub mod detail;
 pub mod domain;
 pub mod embedding;
 pub mod maintenance;
+pub mod okf_check;
 pub mod okf_index;
 pub mod repo_batch;
 pub mod repo_index;

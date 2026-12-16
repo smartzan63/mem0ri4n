@@ -269,6 +269,9 @@ mem0ri4n okf-index --repo ./my-docs --exclude 'drafts/**'
   `--exclude`.
 - `index-repo` does not index generated catalogs.
 
+`okf-check` checks typed relations between glossary terms and their
+evidence, also without a server: [glossary.md](glossary.md).
+
 At session start, `mem0ri4n-recall session-start` adds the top-level
 `index.md` of the git repo the session works in to the agent's context
 (`INDEX.md` when there is no `index.md`; generated or hand-written). It

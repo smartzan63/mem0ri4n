@@ -192,7 +192,7 @@ pub fn write_indexes(repo: &Path, excludes: &[String]) -> Result<Report> {
 }
 
 #[derive(Debug, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Missing,
     File,
     Dir,
@@ -201,7 +201,7 @@ enum Kind {
 }
 
 /// What `rel` is under `root`, without following any symlink on the way.
-fn kind(root: &Path, rel: &str) -> std::io::Result<Kind> {
+pub(crate) fn kind(root: &Path, rel: &str) -> std::io::Result<Kind> {
     let segs: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
     let mut p = root.to_path_buf();
     for (i, seg) in segs.iter().enumerate() {

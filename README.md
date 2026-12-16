@@ -206,6 +206,9 @@ status: active
   reads a short catalog first and opens only the file it needs.
 - `mem0ri4n okf-index --repo <path>` writes an `index.md` catalog into
   every folder. It never overwrites a hand-written `index.md`.
+- `mem0ri4n okf-check --repo <path> --glossary <file>` checks typed
+  relations between glossary terms (W3C SKOS) and the evidence behind each
+  one; see [docs/glossary.md](docs/glossary.md).
 - At session start the hook adds the repo's top-level `index.md` (or
   `INDEX.md`, generated or hand-written) to the agent's context, so the
   agent starts with the map. Up to 9,000 bytes, cut at a line end;

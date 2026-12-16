@@ -1,5 +1,5 @@
 //! Binary entry point: the MCP server and the `reembed`, `index-repo`,
-//! `index-repos`, `okf-index` and `hash-key` subcommands. Settings are
+//! `index-repos`, `okf-index`, `okf-check` and `hash-key` subcommands. Settings are
 //! documented in docs/configuration.md, the indexer in docs/indexing.md.
 
 #![forbid(unsafe_code)]
@@ -208,6 +208,61 @@ fn okf_index_args(rest: &[String]) -> anyhow::Result<(std::path::PathBuf, Vec<St
     Ok((repo.into(), excludes))
 }
 
+const CHECK_USAGE: &str = "usage: mem0ri4n okf-check --repo <path> --glossary <file>... [--ref <ref>] [--term <id or label>]... [--depth <n>] [--format json|text|mermaid] [--stamp]";
+
+fn okf_check_args(
+    rest: &[String],
+) -> anyhow::Result<(
+    std::path::PathBuf,
+    mem0ri4n::okf_check::Options,
+    mem0ri4n::okf_check::Format,
+)> {
+    use mem0ri4n::okf_check::Format;
+    let mut repo = None;
+    let mut opts = mem0ri4n::okf_check::Options {
+        depth: 1,
+        ..Default::default()
+    };
+    let mut format = Format::Json;
+    let mut it = rest.iter();
+    while let Some(flag) = it.next() {
+        if flag == "--stamp" {
+            opts.stamp = true;
+            continue;
+        }
+        let value = it
+            .next()
+            .filter(|v| !v.starts_with("--") && !v.is_empty())
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("{flag} needs a value; {CHECK_USAGE}"))?;
+        match flag.as_str() {
+            "--repo" => repo = Some(value),
+            "--glossary" => opts.glossaries.push(value),
+            "--ref" => opts.git_ref = Some(value),
+            "--term" => opts.terms.push(value),
+            "--depth" => {
+                opts.depth = value
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("--depth needs a number; {CHECK_USAGE}"))?;
+            }
+            "--format" => {
+                format = match value.as_str() {
+                    "json" => Format::Json,
+                    "text" => Format::Text,
+                    "mermaid" => Format::Mermaid,
+                    other => anyhow::bail!("unknown --format {other:?}; {CHECK_USAGE}"),
+                };
+            }
+            other => anyhow::bail!("unknown argument {other:?}; {CHECK_USAGE}"),
+        }
+    }
+    let repo = repo.ok_or_else(|| anyhow::anyhow!("--repo is required; {CHECK_USAGE}"))?;
+    if opts.glossaries.is_empty() {
+        anyhow::bail!("--glossary is required; {CHECK_USAGE}");
+    }
+    Ok((repo.into(), opts, format))
+}
+
 /// `POST /hooks/push`: on only with `MEM0RI4N_WEBHOOK_SECRET`. The repos
 /// config is `MEM0RI4N_WEBHOOK_CONFIG`, else the `index-repos` default.
 fn webhook_config(
@@ -249,7 +304,7 @@ fn webhook_config(
     )))
 }
 
-const MAIN_USAGE: &str = "usage: mem0ri4n [--version | reembed | index-repo --repo <path> --scope <scope> [--name <name>] [--exclude <glob>]... [--allow-slow] [--remote <url> [--ref <ref>]] | index-repos [--config <file>] [--remote <url>] [--only <name>]... [--allow-slow] [--print-key-envs] | okf-index --repo <path> [--exclude <glob>]... | hash-key <key>]";
+const MAIN_USAGE: &str = "usage: mem0ri4n [--version | reembed | index-repo --repo <path> --scope <scope> [--name <name>] [--exclude <glob>]... [--allow-slow] [--remote <url> [--ref <ref>]] | index-repos [--config <file>] [--remote <url>] [--only <name>]... [--allow-slow] [--print-key-envs] | okf-index --repo <path> [--exclude <glob>]... | okf-check --repo <path> --glossary <file>... [--ref <ref>] [--term <t>]... [--depth <n>] [--format json|text|mermaid] [--stamp] | hash-key <key>]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -263,13 +318,18 @@ async fn main() -> anyhow::Result<()> {
             println!("mem0ri4n {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        None | Some("reembed" | "index-repo" | "index-repos" | "okf-index" | "hash-key") => {}
+        None
+        | Some("reembed" | "index-repo" | "index-repos" | "okf-index" | "okf-check" | "hash-key") =>
+            {}
         Some(other) => anyhow::bail!("unknown subcommand '{other}'; {MAIN_USAGE}"),
     }
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     // Scripts parse the JSON report on stdout, so logs must not mix in.
-    if matches!(subcommand.as_deref(), Some("index-repos" | "okf-index")) {
+    if matches!(
+        subcommand.as_deref(),
+        Some("index-repos" | "okf-index" | "okf-check")
+    ) {
         tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_writer(std::io::stderr)
@@ -290,6 +350,16 @@ async fn main() -> anyhow::Result<()> {
         let (repo, excludes) = okf_index_args(&rest)?;
         let report = mem0ri4n::okf_index::write_indexes(&repo, &excludes)?;
         println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if subcommand.as_deref() == Some("okf-check") {
+        let (repo, opts, format) = okf_check_args(&rest)?;
+        let report = mem0ri4n::okf_check::check(&repo, &opts)?;
+        println!("{}", mem0ri4n::okf_check::render(&report, format)?);
+        let code = report.exit_code();
+        if code != 0 {
+            std::process::exit(code);
+        }
         return Ok(());
     }
     // Checked before any provider, key or db, so a wrong argument starts no

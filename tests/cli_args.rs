@@ -79,3 +79,113 @@ fn index_repo_unknown_argument_fails_before_any_run() {
         "created a database for an unknown index-repo argument"
     );
 }
+
+/// A git repo in a temp dir with the given files committed.
+fn okf_repo(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mem0ri4n-okfcheck-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (p, c) in files {
+        std::fs::write(dir.join(p), c).unwrap();
+    }
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "init",
+        ][..],
+    ] {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", dir.join("no-such-gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+    dir
+}
+
+#[test]
+fn okf_check_exits_six_on_rule_errors_and_seven_on_stale_evidence() {
+    let glossary =
+        "# G\n\n### Wheel\n\nA round part.\n\n- id: wheel\n- broaderPartitive: bicycle\n\n\
+                    ### Bicycle\n\nA vehicle with two wheels.\n\n- id: bicycle\n";
+    let evidence = "---\ntype: GlossaryEvidence\n---\n\
+                    | subject | predicate | object | source | lines | hash | reviewed |\n\
+                    |---|---|---|---|---|---|---|\n\
+                    | wheel | broaderPartitive | bicycle | facts.md | 1 | 0000000000000000 | |\n";
+    let dir = okf_repo(
+        "stale",
+        &[
+            ("glossary.md", glossary),
+            ("glossary.evidence.md", evidence),
+            ("facts.md", "A bicycle has two wheels.\n"),
+        ],
+    );
+    let run = |g: &str| {
+        let (out, _) = run_in_empty_dir(
+            "okf-check",
+            &[
+                "okf-check",
+                "--repo",
+                dir.to_str().unwrap(),
+                "--glossary",
+                g,
+                "--format",
+                "text",
+            ],
+        );
+        out
+    };
+    let out = run("glossary.md");
+    assert_eq!(out.status.code(), Some(7), "{}", text(&out));
+    assert!(
+        text(&out).contains("stale wheel broaderPartitive bicycle"),
+        "{}",
+        text(&out)
+    );
+    std::fs::write(
+        dir.join("glossary.md"),
+        glossary.replace("- broaderPartitive: bicycle", "- broaderPartitive: frame"),
+    )
+    .unwrap();
+    let out = run("glossary.md");
+    assert_eq!(out.status.code(), Some(6), "{}", text(&out));
+    assert!(text(&out).contains("unknown-target"), "{}", text(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn okf_check_unknown_argument_fails_before_any_read() {
+    let (out, dir) = run_in_empty_dir(
+        "okf-check-unknown",
+        &[
+            "okf-check",
+            "--repo",
+            ".",
+            "--glossary",
+            "g.md",
+            "--bogus",
+            "x",
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("usage: mem0ri4n okf-check"),
+        "{}",
+        text(&out)
+    );
+    assert!(!dir.join("mem0ri4n.db").exists());
+}
